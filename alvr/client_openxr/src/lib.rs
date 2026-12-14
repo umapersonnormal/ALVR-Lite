@@ -397,10 +397,13 @@ pub fn entry_point() {
         } else {
             None
         };
+        // ALVR Lite: no simultaneous hands + controllers (multimodal) in the lobby: with it the
+        // headset showed hands and controllers at the same time and kept switching between them
+        // before the PC connected. While streaming, the server setting decides as before.
         let lobby_interaction_sources = InteractionSourcesConfig {
             face_tracking: None,
             body_tracking: lobby_body_tracking_config,
-            prefers_multimodal_input: true,
+            prefers_multimodal_input: false,
         };
         interaction_context
             .write()
