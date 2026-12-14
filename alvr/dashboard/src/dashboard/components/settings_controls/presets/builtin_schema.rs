@@ -29,6 +29,251 @@ fn bool_modifier(target_path: &str, value: bool) -> PresetModifier {
     }
 }
 
+struct PerformanceProfile {
+    name: &'static str,
+    // Per-eye width, used for both the game render (emulated headset) and the encoded stream
+    view_width: u32,
+    codec: &'static str,
+    // (center size x/y, edge ratio x/y)
+    foveation: ([f32; 2], [f32; 2]),
+    max_bitrate_mbps: u64,
+    // AMF/VAAPI/VPL quality preset and NVENC preset
+    encoder_preset: (&'static str, &'static str),
+    client_sharpening: bool,
+    // Maximum controller extrapolation; None = upstream behavior
+    max_controller_prediction_ms: Option<u64>,
+    disable_extra_tracking: bool,
+}
+
+const PERFORMANCE_PROFILES: [PerformanceProfile; 4] = [
+    PerformanceProfile {
+        name: "Ultra Performance",
+        view_width: 1280,
+        codec: "H264",
+        foveation: ([0.45, 0.40], [4.0, 5.0]),
+        max_bitrate_mbps: 30,
+        encoder_preset: ("Speed", "P1"),
+        client_sharpening: true,
+        max_controller_prediction_ms: Some(50),
+        disable_extra_tracking: true,
+    },
+    PerformanceProfile {
+        name: "Performance",
+        view_width: 1536,
+        codec: "H264",
+        foveation: ([0.45, 0.40], [4.0, 5.0]),
+        max_bitrate_mbps: 45,
+        encoder_preset: ("Speed", "P1"),
+        client_sharpening: true,
+        max_controller_prediction_ms: Some(50),
+        disable_extra_tracking: false,
+    },
+    PerformanceProfile {
+        name: "Balanced",
+        view_width: 1856,
+        codec: "Hevc",
+        foveation: ([0.66, 0.60], [6.0, 6.0]),
+        max_bitrate_mbps: 70,
+        encoder_preset: ("Speed", "P1"),
+        client_sharpening: false,
+        max_controller_prediction_ms: Some(60),
+        disable_extra_tracking: false,
+    },
+    PerformanceProfile {
+        name: "Quality",
+        view_width: 2144,
+        codec: "Hevc",
+        foveation: ([0.80, 0.80], [8.0, 8.0]),
+        max_bitrate_mbps: 100,
+        encoder_preset: ("Balanced", "P3"),
+        client_sharpening: false,
+        max_controller_prediction_ms: None,
+        disable_extra_tracking: false,
+    },
+];
+
+/// ALVR Lite: one-click performance profiles. "Custom" applies nothing and is shown whenever the
+/// current settings do not match any profile.
+pub fn performance_profile_schema() -> PresetSchemaNode {
+    const VIDEO: &str = "session_settings.video";
+    const CONTROLLERS: &str = "session_settings.headset.controllers.content";
+    const HEADSET: &str = "session_settings.headset";
+
+    let mut options = PERFORMANCE_PROFILES
+        .iter()
+        .map(|profile| {
+            let width = profile.view_width.to_string();
+            let ([center_x, center_y], [edge_x, edge_y]) = profile.foveation;
+
+            let mut modifiers = vec![
+                // Resolution (game render + stream)
+                string_modifier(
+                    &format!("{VIDEO}.transcoding_view_resolution.variant"),
+                    "Absolute",
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.transcoding_view_resolution.Absolute.width"),
+                    &width,
+                ),
+                bool_modifier(
+                    &format!("{VIDEO}.transcoding_view_resolution.Absolute.height.set"),
+                    false,
+                ),
+                string_modifier(
+                    &format!("{VIDEO}.emulated_headset_view_resolution.variant"),
+                    "Absolute",
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.emulated_headset_view_resolution.Absolute.width"),
+                    &width,
+                ),
+                bool_modifier(
+                    &format!("{VIDEO}.emulated_headset_view_resolution.Absolute.height.set"),
+                    false,
+                ),
+                num_modifier(&format!("{VIDEO}.preferred_fps"), "72.0"),
+                // Codec and encoder
+                string_modifier(&format!("{VIDEO}.preferred_codec.variant"), profile.codec),
+                string_modifier(
+                    &format!("{VIDEO}.encoder_config.quality_preset.variant"),
+                    profile.encoder_preset.0,
+                ),
+                string_modifier(
+                    &format!("{VIDEO}.encoder_config.nvenc.quality_preset.variant"),
+                    profile.encoder_preset.1,
+                ),
+                string_modifier(
+                    &format!("{VIDEO}.encoder_config.entropy_coding.variant"),
+                    "Cavlc",
+                ),
+                string_modifier(
+                    &format!("{VIDEO}.encoder_config.rate_control_mode.variant"),
+                    "Cbr",
+                ),
+                // 10 bit and HDR (float16 composition) cost VRAM and bandwidth
+                bool_modifier(&format!("{VIDEO}.encoder_config.use_10bit.set"), true),
+                bool_modifier(&format!("{VIDEO}.encoder_config.use_10bit.content"), false),
+                bool_modifier(&format!("{VIDEO}.encoder_config.hdr.enable.set"), true),
+                bool_modifier(&format!("{VIDEO}.encoder_config.hdr.enable.content"), false),
+                // Server side color correction is a full screen GPU pass
+                bool_modifier(&format!("{VIDEO}.color_correction.enabled"), false),
+                // Foveated encoding
+                bool_modifier(&format!("{VIDEO}.foveated_encoding.enabled"), true),
+                num_modifier(
+                    &format!("{VIDEO}.foveated_encoding.content.center_size.content[0]"),
+                    &center_x.to_string(),
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.foveated_encoding.content.center_size.content[1]"),
+                    &center_y.to_string(),
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.foveated_encoding.content.edge_ratio.content[0]"),
+                    &edge_x.to_string(),
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.foveated_encoding.content.edge_ratio.content[1]"),
+                    &edge_y.to_string(),
+                ),
+                // Adaptive bitrate with a ceiling
+                string_modifier(&format!("{VIDEO}.bitrate.mode.variant"), "Adaptive"),
+                bool_modifier(
+                    &format!("{VIDEO}.bitrate.mode.Adaptive.max_throughput_mbps.enabled"),
+                    true,
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.bitrate.mode.Adaptive.max_throughput_mbps.content"),
+                    &profile.max_bitrate_mbps.to_string(),
+                ),
+                bool_modifier(
+                    &format!("{VIDEO}.bitrate.mode.Adaptive.min_throughput_mbps.enabled"),
+                    true,
+                ),
+                num_modifier(
+                    &format!("{VIDEO}.bitrate.mode.Adaptive.min_throughput_mbps.content"),
+                    "10",
+                ),
+                // Headset-side sharpening is free for the PC and counters the lower resolution
+                bool_modifier(
+                    &format!("{VIDEO}.clientside_post_processing.enabled"),
+                    profile.client_sharpening,
+                ),
+                // Thermal governor
+                bool_modifier(&format!("{VIDEO}.adaptive_governor.enabled"), true),
+                // Controller prediction
+                num_modifier(&format!("{CONTROLLERS}.prediction_scale"), "1.0"),
+                bool_modifier(
+                    &format!("{CONTROLLERS}.max_prediction_ms.enabled"),
+                    profile.max_controller_prediction_ms.is_some(),
+                ),
+            ];
+
+            if profile.client_sharpening {
+                modifiers.push(string_modifier(
+                    &format!("{VIDEO}.clientside_post_processing.content.sharpening.variant"),
+                    "Normal",
+                ));
+                modifiers.push(string_modifier(
+                    &format!("{VIDEO}.clientside_post_processing.content.super_sampling.variant"),
+                    "Disabled",
+                ));
+            }
+
+            if let Some(max_ms) = profile.max_controller_prediction_ms {
+                modifiers.push(num_modifier(
+                    &format!("{CONTROLLERS}.max_prediction_ms.content"),
+                    &max_ms.to_string(),
+                ));
+            }
+
+            if profile.disable_extra_tracking {
+                for feature in [
+                    "face_tracking",
+                    "body_tracking",
+                    "vmc",
+                    "multimodal_tracking",
+                ] {
+                    modifiers.push(bool_modifier(
+                        &format!("{HEADSET}.{feature}.enabled"),
+                        false,
+                    ));
+                }
+            }
+
+            HigherOrderChoiceOption {
+                display_name: profile.name.into(),
+                modifiers,
+                content: None,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    options.push(HigherOrderChoiceOption {
+        display_name: "Custom".into(),
+        modifiers: vec![],
+        content: None,
+    });
+
+    PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
+        name: "Performance profile".into(),
+        strings: [(
+            "help".into(),
+            "ALVR Lite profiles for low-end GPUs (tuned for GeForce MX350-class laptops + Quest 3 at 72 Hz).
+Ultra Performance: 1280 px per eye, H264, strong foveation, 30 Mbps cap, face/body tracking off.
+Performance: 1536 px per eye. Balanced: 1856 px, HEVC. Quality: 2144 px (upstream default), HEVC.
+Custom: shown when the settings were changed manually; selecting it changes nothing.
+Lower the in-game graphics settings too: the game rendering is usually the biggest cost."
+                .into(),
+        )]
+        .into_iter()
+        .collect(),
+        flags: ["steamvr-restart".into()].into_iter().collect(),
+        options,
+        default_option_display_name: "Custom".into(),
+        gui: ChoiceControlType::ButtonGroup,
+    })
+}
+
 pub fn resolution_schema() -> PresetSchemaNode {
     PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
         name: "Resolution".into(),
@@ -40,6 +285,7 @@ pub fn resolution_schema() -> PresetSchemaNode {
         .collect(),
         flags: ["steamvr-restart".into()].into_iter().collect(),
         options: [
+            ("Ultra Low (width: 2560)", "1280"),
             ("Very Low (width: 3072)", "1536"),
             ("Low (width: 3712)", "1856"),
             ("Medium (width: 4288)", "2144"),
@@ -497,4 +743,73 @@ pub fn eye_face_tracking_schema() -> PresetSchemaNode {
         default_option_display_name: "Disabled".into(),
         gui: ChoiceControlType::ButtonGroup,
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::dashboard::components::settings_controls::presets::higher_order_choice::Control;
+    use alvr_server_io::ServerSessionManager;
+
+    fn control() -> Control {
+        let PresetSchemaNode::HigherOrderChoice(schema) = performance_profile_schema() else {
+            unreachable!()
+        };
+        Control::new(schema)
+    }
+
+    fn session_settings_json(manager: &ServerSessionManager) -> serde_json::Value {
+        serde_json::to_value(&manager.session().session_settings).unwrap()
+    }
+
+    #[test]
+    fn default_session_is_custom() {
+        let mut control = control();
+        let manager = ServerSessionManager::new(None);
+        control.update_session_settings(&session_settings_json(&manager));
+        assert_eq!(control.selected_option(), "Custom");
+    }
+
+    #[test]
+    fn every_profile_applies_cleanly_and_is_recognized() {
+        for profile in &PERFORMANCE_PROFILES {
+            let mut control = control();
+
+            // Exactly what the server does when the dashboard applies a preset: every path must
+            // exist and the result must deserialize into a valid session.
+            let mut manager = ServerSessionManager::new(None);
+            manager
+                .set_session_values(control.option_modifiers(profile.name))
+                .unwrap_or_else(|e| panic!("profile {} failed to apply: {e}", profile.name));
+
+            control.update_session_settings(&session_settings_json(&manager));
+            assert_eq!(control.selected_option(), profile.name);
+
+            let settings = manager.settings();
+            assert_eq!(settings.video.preferred_fps, 72.0);
+            assert!(settings.video.adaptive_governor.enabled());
+            assert!(settings.video.foveated_encoding.enabled());
+        }
+    }
+
+    #[test]
+    fn manual_change_switches_to_custom() {
+        let mut control = control();
+        let mut manager = ServerSessionManager::new(None);
+        manager
+            .set_session_values(control.option_modifiers("Ultra Performance"))
+            .unwrap();
+        manager
+            .set_session_values(vec![alvr_packets::PathValuePair {
+                path: alvr_packets::parse_path("session_settings.video.preferred_fps").unwrap(),
+                value: serde_json::json!(90.0),
+            }])
+            .unwrap();
+
+        control.update_session_settings(&session_settings_json(&manager));
+        assert_eq!(control.selected_option(), "Custom");
+
+        // Selecting Custom changes nothing
+        assert!(control.option_modifiers("Custom").is_empty());
+    }
 }

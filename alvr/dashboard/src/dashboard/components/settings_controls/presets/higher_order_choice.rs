@@ -95,6 +95,12 @@ impl Control {
         let mut selected_option = String::new();
 
         'outer: for (key, descs) in &self.modifiers {
+            // ALVR Lite: an option without modifiers (e.g. "Custom") is a fallback, it must not
+            // match vacuously
+            if descs.is_empty() {
+                continue;
+            }
+
             for desc in descs {
                 let mut session_ref = session_setting_json;
 
@@ -128,8 +134,27 @@ impl Control {
             break;
         }
 
-        // Note: if no modifier matched, the control will unselect all options
+        // Note: if no modifier matched, the control will select the fallback option (without
+        // modifiers) if there is one, otherwise it will unselect all options
+        if selected_option.is_empty()
+            && let Some((key, _)) = self.modifiers.iter().find(|(_, descs)| descs.is_empty())
+        {
+            selected_option.clone_from(key);
+        }
         self.preset_json[&self.name]["variant"] = json::Value::String(selected_option);
+    }
+
+    #[cfg(test)]
+    pub fn selected_option(&self) -> String {
+        self.preset_json[&self.name]["variant"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[cfg(test)]
+    pub fn option_modifiers(&self, option: &str) -> Vec<PathValuePair> {
+        self.modifiers[option].clone()
     }
 
     pub fn ui(&mut self, ui: &mut Ui) -> Vec<PathValuePair> {

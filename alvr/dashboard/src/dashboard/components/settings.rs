@@ -24,6 +24,7 @@ struct TopLevelEntry {
 
 pub struct SettingsTab {
     selected_top_tab_id: String,
+    performance_profile_preset: PresetControl,
     resolution_preset: PresetControl,
     framerate_preset: PresetControl,
     encoder_preset: PresetControl,
@@ -69,6 +70,9 @@ impl SettingsTab {
 
         Self {
             selected_top_tab_id: "presets".into(),
+            performance_profile_preset: PresetControl::new(
+                builtin_schema::performance_profile_schema(),
+            ),
             resolution_preset: PresetControl::new(builtin_schema::resolution_schema()),
             framerate_preset: PresetControl::new(builtin_schema::framerate_schema()),
             encoder_preset: PresetControl::new(builtin_schema::encoder_preset_schema()),
@@ -89,6 +93,8 @@ impl SettingsTab {
     pub fn update_session(&mut self, session_settings: &SessionSettings) {
         let settings_json = json::to_value(session_settings).unwrap();
 
+        self.performance_profile_preset
+            .update_session_settings(&settings_json);
         self.resolution_preset
             .update_session_settings(&settings_json);
         self.framerate_preset
@@ -153,6 +159,9 @@ impl SettingsTab {
                         .num_columns(2)
                         .min_col_width(MIN_COLUMN_SIZE)
                         .show(ui, |ui| {
+                            path_value_pairs.extend(self.performance_profile_preset.ui(ui));
+                            ui.end_row();
+
                             path_value_pairs.extend(self.resolution_preset.ui(ui));
                             ui.end_row();
 
