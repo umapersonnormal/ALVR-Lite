@@ -4,6 +4,11 @@ entrada, como GeForce MX350 + i7 de 11ª geração + Meta Quest 3.
 **Pré-lançamento, ainda não testado em hardware real.** Compilado pelo GitHub Actions; os testes
 automatizados passam, mas nada foi executado ainda numa MX350 nem num Quest 3.
 
+## Novidades desta versão
+
+- App do Quest: a tela inicial (antes de conectar ao PC) não liga mais mãos e controles ao mesmo
+  tempo, o que fazia os dois aparecerem juntos e ficarem alternando.
+
 ## Arquivos
 
 - `alvr_client_android.apk`: app para o Quest 3. Baixe pelo navegador do Quest (modo desenvolvedor
