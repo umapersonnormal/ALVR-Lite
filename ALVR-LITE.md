@@ -33,8 +33,10 @@ streaming nem inicia). Codificar vídeo de VR na CPU de um notebook:
 
 **ALVR Lite adiciona codificação entre adaptadores** (`VideoEncoderCrossAdapter`): o jogo continua
 renderizando na MX350, o frame composto é copiado para a GPU integrada (Intel Quick Sync via VPL, ou
-AMD VCN via AMF) e codificado lá por hardware. O compositor é liberado logo após a leitura do frame,
-então a codificação na iGPU acontece em paralelo com a composição do frame seguinte. Esse caminho só
+AMD VCN via AMF) e codificado lá por hardware. O compositor é liberado assim que a cópia é
+**enfileirada** na GPU (o D3D11 executa os comandos em ordem, então o próximo frame só é desenhado
+depois que a cópia leu a textura): a transferência pelo PCIe, a cópia pela CPU e a codificação na
+iGPU acontecem em paralelo com o próximo frame, fora do caminho crítico. Esse caminho só
 é usado quando nenhum codificador funciona na GPU principal, então não muda nada em PCs que já
 funcionavam.
 
@@ -50,7 +52,10 @@ Confira no log do ALVR (aba Logs ou `session_log.txt`) qual codificador foi esco
 | Área | Mudança | Medido? |
 |---|---|---|
 | Vídeo (Windows) | Codificação por hardware na iGPU quando a GPU principal não tem codificador | Não (precisa do hardware) |
-| Vídeo (Windows) | Compositor liberado logo após a leitura do frame no caminho entre adaptadores | Não (precisa do hardware) |
+| Vídeo (Windows) | Compositor liberado assim que a cópia é enfileirada; leitura sem segurar o lock do D3D11 | Não (precisa do hardware) |
+| Vídeo (Windows, Intel) | Bitrate do Quick Sync acima de ~65 Mbps não "dá mais a volta" (campo de 16 bits); buffer de ~1 frame; sem quadros B nem quadros-chave periódicos | Não (precisa do hardware) |
+| CPU | Dashboard redesenha a 4 Hz durante o jogo, em vez de ~72 Hz | Não isolado |
+| CPU | Servidor web com 2 threads em vez de 1 por núcleo lógico | Não isolado |
 | Rede (PC e Quest) | Recepção UDP com 1 syscall por fragmento em vez de 2 | Sim: −40% no tempo de recepção |
 | Rede | Envio sem zerar o buffer do frame antes de copiar | Não isolado (ganho pequeno) |
 | Travamentos | `session.json` gravado em thread de fundo, fora do lock global usado por frame | Sim: 140–150 µs → ~1 µs (máx. 690 µs → 80 µs) por gravação, em SSD |
@@ -59,7 +64,7 @@ Confira no log do ALVR (aba Logs ou `session_log.txt`) qual codificador foi esco
 | Rastreamento | Poses enviadas ao SteamVR antes do reconhecimento de gestos; sem HashMap por pacote | Não isolado |
 | Rastreamento | Escala e limite de predição dos controles (tempo real) | Testes unitários |
 | Quest | Thread de saída do decodificador acorda ~8× menos quando ociosa | Não (precisa do headset) |
-| Térmico | Telemetria de hardware + governador térmico adaptativo | Testes unitários |
+| Térmico | Telemetria de hardware + governador térmico adaptativo; temperatura no Windows via contadores de desempenho (sem administrador); núcleo de CPU mais carregado | Testes unitários |
 | Interface | Perfis Ultra Performance / Performance / Balanced / Quality / Custom | Testes unitários |
 | Interface | Painel "Live monitor" na aba Statistics | — |
 | Benchmark | Ferramenta para gravar e comparar execuções | Autoteste |
@@ -79,19 +84,30 @@ reiniciar o SteamVR (o dashboard avisa). Se você mudar algo manualmente depois,
 | Resolução por olho (jogo e stream) | 1280 | 1536 | 1856 | 2144 (padrão do ALVR) |
 | Taxa | 72 Hz | 72 Hz | 72 Hz | 72 Hz |
 | Codec preferido | H.264 | H.264 | HEVC | HEVC |
-| Foveated encoding | Forte | Forte | Médio | Leve |
-| Bitrate | Adaptativo, 10–30 Mbps | 10–45 Mbps | 10–70 Mbps | 10–100 Mbps |
+| Foveated encoding | Forte | Médio | Leve | Leve |
+| Bitrate | Adaptativo, 10–40 Mbps | 10–70 Mbps | 10–90 Mbps | 10–100 Mbps |
+| Ampliação no headset (Snapdragon GSR) | 1,5× | 1,3× | Desligada | Desligada |
 | Preset do codificador | Speed | Speed | Speed | Balanced |
 | 10 bits / HDR | Desligado | Desligado | Desligado | Desligado |
 | Correção de cor no PC | Desligada | Desligada | Desligada | Desligada |
-| Nitidez no headset (grátis para o PC) | Ligada | Ligada | Desligada | Desligada |
 | Limite de predição dos controles | 50 ms | 50 ms | 60 ms | Original |
 | Governador térmico | Ligado | Ligado | Ligado | Ligado |
 | Face/body tracking, VMC, multimodal | Desligados | Mantidos | Mantidos | Mantidos |
 
-Sugestão para a MX350: comece em **Ultra Performance**, meça, e suba um nível só se a MX350 ficar
-abaixo de ~85% de uso com 72 FPS estáveis. Reduza também os gráficos dentro do jogo: a renderização
-do jogo é quase sempre o maior custo, e o ALVR não controla isso.
+**Ideia dos perfis:** na MX350, o que custa FPS é a resolução em que o jogo é renderizado. A
+nitidez vem de coisas que quase não custam nada ao PC quando o vídeo é codificado por hardware:
+bitrate maior, foveated encoding mais leve e ampliação com nitidez feita pelo próprio Quest 3 (GSR).
+O Ultra Performance mantém o foveated encoding forte para continuar leve mesmo se o vídeo acabar
+codificado na CPU.
+
+Para o seu objetivo (mesmo FPS que você tinha no mínimo, com imagem mais nítida): comece em **Ultra
+Performance**. Se os 72 FPS ficarem estáveis e o Live monitor mostrar a MX350 abaixo de ~85% de uso,
+passe para **Performance**. A parte ainda não testada no Quest é a ampliação GSR: se
+o headset perder frames (FPS do headset abaixo de 72 com o do streamer em 72), desligue em
+Video → Upscaling.
+
+Gráficos dentro do jogo: **Beat Saber** com bloom, fumaça e espelhos desligados e antisserrilhamento
+baixo; **Gorilla Tag** já é leve.
 
 ## 4. O que pode mudar em tempo real (sem reiniciar o SteamVR)
 
@@ -130,9 +146,14 @@ como pelo menos Warm.
 **O governador nunca mexe em clocks, ventoinhas, limites de energia ou proteções do hardware.** Ele
 só reduz a carga gerada pelo próprio ALVR.
 
-Temperatura da CPU no Windows: o Windows não expõe esse sensor para programas comuns; o ALVR só
-consegue ler se o ACPI thermal zone estiver disponível. A ferramenta de benchmark consegue ler via
-LibreHardwareMonitor (opção `--lhm`).
+Temperatura da CPU no Windows: o ALVR Lite lê as zonas térmicas ACPI pelos contadores de desempenho
+do Windows ("Thermal Zone Information"), que não exigem administrador. Na maioria dos notebooks a
+zona mais quente acompanha o pacote da CPU, que nos Intel inclui a GPU integrada (Iris Xe). Não é o
+sensor exato do núcleo; se o notebook não expuser zonas térmicas, aparece "n/a". A ferramenta de
+benchmark também lê pelo LibreHardwareMonitor (opção `--lhm`).
+
+O painel mostra também o **núcleo de CPU mais carregado**: num processador de 4 núcleos, um único
+núcleo no limite (a thread principal do jogo) derruba o FPS mesmo com o uso médio baixo.
 
 O painel **Statistics → Live monitor** mostra FPS (média e 1% low), tempo do jogo, codificação, rede,
 decodificação, latência total, bitrate, perda de frames, temperaturas, VRAM, clocks, consumo,
@@ -154,20 +175,66 @@ nada quando ela está baixa. A predição da cabeça não foi alterada (o Quest 
 Nada foi feito que altere o comportamento do jogo além da pose do controle já enviada pelo ALVR
 original; não há interação com sistemas anticheat.
 
-## 7. Recomendações para MX350 + Quest 3
+## 7. Recomendações para MX350 + i7 de 11ª geração (4 núcleos, Iris Xe) + Quest 3
 
-- Notebook **na tomada**, plano de energia "Melhor desempenho", e o carregador original (80 W).
-- Painel de controle da NVIDIA → Configurações 3D → Configurações de programa: `vrserver.exe`,
-  `vrcompositor.exe` e o executável do jogo em **Processador NVIDIA de alto desempenho**. A iGPU
-  continua ativa para a codificação.
-- Rede: PC no **cabo** até o roteador; Quest em Wi-Fi 5 GHz (Wi-Fi 6/6E melhor), roteador perto.
-  Ou cabo USB (o ALVR usa TCP automaticamente em conexão com fio).
-- Jogos: Beat Saber com gráficos baixos e bloom desligado; Gorilla Tag é leve; VRChat: limite de
-  performance de avatares baixo, espelhos desligados.
+### Qual GPU roda o quê: configuração A ou B
+
+O ALVR cria o dispositivo gráfico dele no adaptador `adapter_index` (padrão 0), e o compositor do
+SteamVR **precisa estar na mesma GPU** (senão ele falha ao abrir a textura compartilhada). No Windows,
+a ordem das GPUs muda conforme a preferência de cada programa em **Configurações → Sistema → Tela →
+Gráficos**. Use a mesma opção para `vrserver.exe`, `vrcompositor.exe` e o jogo:
+
+- **Configuração A (recomendada para começar):** os três em **Alto desempenho** (MX350). O jogo
+  renderiza na MX350 e o ALVR Lite codifica na Iris Xe. No log devem aparecer
+  `Using NVIDIA GeForce MX350 as primary graphics adapter` e `CrossAdapter: ... hardware encoding on
+  ...Iris(R) Xe...`.
+- **Configuração B (vale testar):** os três em **Economia de energia** (Iris Xe). Tudo roda na Iris
+  Xe, que em jogos fica na mesma faixa da MX350; não há cópia entre GPUs, a MX350 fica desligada (menos
+  calor) e não há o limite de 2 GB de VRAM. Desvantagem: CPU e Iris Xe dividem os ~28 W do processador.
+  No log deve aparecer `VPL: using api version ...`.
+
+Compare A e B com a [ferramenta de benchmark](tools/alvr-lite-bench/README.md) no mesmo jogo.
+
+### Configurações que valem mais que código
+
+- **SteamVR → Configurações → Vídeo → Resolução de renderização: Personalizada, 100%** (inclusive por
+  aplicativo). No modo "Auto" o SteamVR escolhe a resolução sozinho e pode anular o perfil.
+- **SteamVR Home desligado** e janela "VR View" (espelho) fechada.
+- Feche o dashboard do ALVR ou deixe-o minimizado durante o jogo; feche navegador; desative a
+  aceleração de hardware do Discord e o overlay da Steam.
+- Desligue o microfone em Audio se você não usa.
+- Memória em **dual channel** (Gerenciador de Tarefas → Desempenho → Memória: "Slots usados: 2"). Sem
+  isso a Iris Xe perde boa parte do desempenho (importa nas duas configurações, porque ela codifica o
+  vídeo).
+- Driver da Intel atualizado (o Quick Sync moderno, oneVPL, vem com ele).
+- Notebook **na tomada**, plano de energia "Melhor desempenho".
+- **Não limite o turbo da CPU por padrão.** Com 4 núcleos isso pode derrubar o FPS em jogos que
+  dependem da CPU. Só teste se o Live monitor mostrar a MX350 com throttling térmico enquanto a CPU
+  sobra.
+- Rede: PC no **cabo** até o roteador; Quest em Wi-Fi 5 GHz (Wi-Fi 6/6E melhor), roteador perto. Ou
+  cabo USB (o ALVR usa TCP automaticamente em conexão com fio).
 - Calor: base com ventilação e saídas de ar desobstruídas fazem mais diferença que qualquer ajuste de
   software. Não desative proteções térmicas.
 
-## 8. Compilação
+## 8. Baixar pronto (GitHub Actions)
+
+Todo push neste repositório dispara o workflow **ALVR Lite build**
+(`.github/workflows/alvr-lite-build.yml`), que compila no Windows o mesmo pacote do release oficial
+e o APK do Quest. Para baixar: aba **Actions** do repositório → execução mais recente com ✓ → seção
+**Artifacts**:
+
+- `alvr-lite-streamer-windows`: contém `alvr_streamer_windows.zip`. Extraia numa pasta fixa (ex.:
+  `C:\ALVR-Lite`) e rode `ALVR Dashboard.exe`. O assistente configura firewall e driver na primeira
+  execução. Se o ALVR original estiver instalado, feche o SteamVR e, no dashboard do ALVR Lite, aba
+  **Installation → Registered drivers**, clique em **Remove** no driver do ALVR original e depois em
+  **Register ALVR driver**. Só um driver do ALVR pode ficar registrado. Para voltar ao original, faça o
+  inverso pelo dashboard dele.
+- `alvr-lite-client-quest`: contém `alvr_client_android.apk`. Instale com
+  `adb install -r alvr_client_android.apk` ou pelo SideQuest (modo desenvolvedor ativo no Quest). Se
+  a instalação de uma versão nova falhar com `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, desinstale o ALVR
+  Lite antigo do Quest antes (a chave de assinatura muda quando o cache do Actions expira).
+
+## 9. Compilação
 
 Pré-requisitos comuns: [rustup](https://rustup.rs) (a versão do Rust é fixada em
 `rust-toolchain.toml` e instalada automaticamente) e Git.
@@ -238,7 +305,7 @@ Rodar o SteamVR na iGPU Intel/AMD com VAAPI é uma alternativa, mas o jogo tamb�
 Use servidor e cliente ALVR Lite juntos. Misturar com o ALVR original da mesma versão conecta, mas
 as otimizações do lado do headset só valem com o cliente Lite.
 
-## 9. Atualização
+## 10. Atualização
 
 ```bash
 git pull
@@ -252,7 +319,7 @@ Feche o SteamVR antes de substituir os arquivos do servidor. As configurações 
 `session.json` (na pasta do ALVR) e são preservadas; campos novos recebem valores padrão
 automaticamente. Para voltar ao padrão, apague `session.json`.
 
-## 10. Testes
+## 11. Testes
 
 ```bash
 cargo test -p alvr_sockets -p alvr_server_io -p alvr_server_core -p alvr_dashboard
@@ -261,7 +328,7 @@ python tools/alvr-lite-bench/test_alvr_bench.py
 cargo test --release -p alvr_sockets -p alvr_server_io -p alvr_events -- --ignored --nocapture
 ```
 
-## 11. Licença
+## 12. Licença
 
 O ALVR é distribuído sob a licença MIT ([LICENSE](LICENSE)), Copyright (c) 2018-2019 polygraphene e
 (c) 2020-2024 alvr-org. O ALVR Lite mantém a mesma licença e os avisos de copyright originais;
