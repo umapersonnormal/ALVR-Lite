@@ -1217,6 +1217,25 @@ Currently this cannot be reliably estimated automatically. The correct value sho
     pub steamvr_pipeline_frames: f32,
 
     #[schema(flag = "real-time")]
+    #[schema(strings(
+        display_name = "Prediction scale (ALVR Lite)",
+        help = r"Fraction of the motion-to-photon latency the controllers are extrapolated by (server side + SteamVR side).
+1.0 = original ALVR behavior. Lower values reduce overshoot ('stretched arms', exaggerated swings) when latency is high, at the cost of the controllers trailing slightly behind.
+0.0 = no additional prediction: the controllers show the last pose measured by the headset.
+Applied in real time."
+    ))]
+    #[schema(gui(slider(min = 0.0, max = 1.0, step = 0.05)))]
+    pub prediction_scale: f32,
+
+    #[schema(flag = "real-time")]
+    #[schema(strings(
+        display_name = "Maximum controller prediction (ALVR Lite)",
+        help = r"Upper bound for the total controller extrapolation time. Linear extrapolation over long intervals is what causes overshoot, so this only kicks in when latency is high. Applied in real time."
+    ))]
+    #[schema(gui(slider(min = 0, max = 100, step = 1)), suffix = "ms")]
+    pub max_prediction_ms: Switch<u64>,
+
+    #[schema(flag = "real-time")]
     pub haptics: Switch<HapticsConfig>,
 
     #[schema(flag = "steamvr-restart")]
@@ -2132,6 +2151,11 @@ pub fn session_settings_default() -> SettingsDefault {
                         },
                     },
                     steamvr_pipeline_frames: 2.1,
+                    prediction_scale: 1.0,
+                    max_prediction_ms: SwitchDefault {
+                        enabled: false,
+                        content: 50,
+                    },
                     linear_velocity_cutoff: 0.05,
                     angular_velocity_cutoff: 10.0,
                     left_controller_position_offset: ArrayDefault {

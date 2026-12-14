@@ -13,7 +13,7 @@ mod web_server;
 pub use c_api::*;
 pub use connection::align_foveation_center_shift;
 pub use logging_backend::init_logging;
-pub use tracking::HandType;
+pub use tracking::{ControllerPredictionPlan, HandType, plan_controller_prediction};
 
 use crate::connection::VideoPacket;
 use alvr_common::{

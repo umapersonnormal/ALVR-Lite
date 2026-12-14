@@ -1,10 +1,12 @@
 mod body;
 mod eye_gaze;
 mod face;
+mod prediction;
 mod vmc;
 
 pub use body::*;
 pub use face::*;
+pub use prediction::*;
 pub use vmc::*;
 
 use crate::{

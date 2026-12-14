@@ -291,7 +291,7 @@ fn spawn_event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
                     let settings = alvr_server_core::settings_arc();
                     let headset_config = &settings.headset;
 
-                    let controllers_config = headset_config.controllers.clone().into_option();
+                    let controllers_config = headset_config.controllers.as_option();
                     let track_body = headset_config.body_tracking.enabled();
 
                     let tracked = controllers_config.as_ref().is_some_and(|c| c.tracked);
@@ -309,12 +309,32 @@ fn spawn_event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
                             );
                         }
 
-                        let target_timestamp =
-                            poll_timestamp + context.get_motion_to_photon_latency();
-                        let controllers_pose_time_offset = context.get_tracker_pose_time_offset();
-                        // We need to remove the additional offset that SteamVR adds
+                        let motion_to_photon_latency = context.get_motion_to_photon_latency();
+                        let target_timestamp = poll_timestamp + motion_to_photon_latency;
+
+                        // ALVR Lite: configurable controller prediction. With default settings
+                        // the total extrapolation is the same as upstream ALVR.
+                        let (prediction_scale, max_controller_prediction) = controllers_config
+                            .map(|c| {
+                                (
+                                    c.prediction_scale,
+                                    c.max_prediction_ms
+                                        .as_option()
+                                        .map(|ms| Duration::from_millis(*ms)),
+                                )
+                            })
+                            .unwrap_or((1.0, None));
+                        let controller_prediction = alvr_server_core::plan_controller_prediction(
+                            poll_timestamp,
+                            motion_to_photon_latency,
+                            context.get_tracker_pose_time_offset(),
+                            prediction_scale,
+                            max_controller_prediction,
+                        );
+                        let controllers_pose_time_offset =
+                            controller_prediction.steamvr_pose_time_offset;
                         let target_controller_timestamp =
-                            target_timestamp.saturating_sub(controllers_pose_time_offset);
+                            controller_prediction.server_target_timestamp;
 
                         let ffi_head_motion = if let Some(motion) =
                             context.get_device_motion(*HEAD_ID, poll_timestamp)
