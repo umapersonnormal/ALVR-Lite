@@ -137,6 +137,22 @@ ocioso: passou para 8 ms.
 Novo `server_core/src/hardware_monitor.rs` (NVML dinâmico + sysinfo) e governador térmico com
 histerese que reduz o bitrate. Ver [ALVR-LITE.md](../../ALVR-LITE.md#5-governador-térmico-e-telemetria).
 
+### 2.10a Rodada 2: achados específicos para MX350 + i7 de 11ª geração (Corrigido)
+
+- **Bitrate do Quick Sync (VPL) estourava acima de ~65 Mbps.** `mfxInfoMFX::TargetKbps` é de 16 bits;
+  o ALVR escrevia `bitrate_bps / 1000` direto, então 100 Mbps virava ~34 Mbps. Agora usa
+  `BRCParamMultiplier`. Também: buffer VBV de ~1,1 frame (como o AMF já fazia), sem quadros B, sem
+  quadros-chave periódicos, e IDR forçado marcado como I|REF|IDR, como no padrão de GOP da própria VPL.
+- **Caminho entre GPUs ainda prendia o compositor durante a transferência.** Agora o compositor é
+  liberado assim que a cópia é enfileirada; a leitura usa `Map` sem espera bloqueante, para não
+  segurar o lock do dispositivo D3D11 enquanto o compositor trabalha.
+- **Dashboard redesenhava a cada evento do servidor** (`data_sources.rs`), ou seja ~72 vezes por
+  segundo durante o jogo, além de os gráficos pedirem redesenho contínuo. Agora: 4 Hz para eventos de
+  estatística.
+- **Servidor web com uma thread por núcleo lógico** (8 num i7 de 4 núcleos). Agora 2.
+- **Temperatura no Windows:** zonas térmicas ACPI via contadores PDH, sem administrador.
+- **Núcleo mais carregado:** com 4 núcleos, um núcleo saturado limita o FPS mesmo com uso médio baixo.
+
 ### 2.11 Perda de pacotes não aparecia em lugar nenhum (Mitigado)
 
 O protocolo não informa perda de pacotes ao servidor; o cliente só pede IDR. Agora o servidor
