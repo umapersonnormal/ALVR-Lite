@@ -331,3 +331,31 @@ impl Debug for ServerSessionManager {
         write!(f, "{:?}", self.session_path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    // Run with: cargo test --release -p alvr_server_io -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_settings_access() {
+        const ITERATIONS: u32 = 100_000;
+        let manager = ServerSessionManager::new(None);
+
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            black_box(manager.settings().clone());
+        }
+        let deep_clone = start.elapsed() / ITERATIONS;
+
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            black_box(manager.settings_arc());
+        }
+        let arc_clone = start.elapsed() / ITERATIONS;
+
+        println!("Settings: deep clone {deep_clone:?}/call, Arc snapshot {arc_clone:?}/call");
+    }
+}

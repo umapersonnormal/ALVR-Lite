@@ -106,6 +106,17 @@ pub fn init_logging(session_log_path: Option<PathBuf>, crash_log_path: Option<Pa
 
     log_dispatch.apply().unwrap();
 
+    // ALVR Lite: per-frame events go straight to the websocket broadcast, skipping the
+    // JSON -> log line -> JSON round trip and the log file/stdout write
+    alvr_events::set_high_frequency_event_sink(Box::new(|event_type| {
+        EVENTS_SENDER
+            .send(Event {
+                timestamp: Local::now().format("%H:%M:%S.%3f").to_string(),
+                event_type,
+            })
+            .ok();
+    }));
+
     fn popup_callback(title: &str, message: &str, severity: LogSeverity) {
         let level = match severity {
             LogSeverity::Error => rfd::MessageLevel::Error,

@@ -397,3 +397,75 @@ mod tests {
         assert!(packet_receiver.try_recv().is_err());
     }
 }
+
+#[cfg(test)]
+mod lite_bench {
+    use super::*;
+    use std::{sync::mpsc, time::Instant};
+
+    // Run with: cargo test --release -p alvr_sockets -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_udp_receive_video_frames() {
+        const MAX_PACKET_SIZE: usize = 1400;
+        const FRAME_SIZE: usize = 100_000;
+        const FRAMES: u32 = 3000;
+
+        let receiver_socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let sender_socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        sender_socket
+            .connect(receiver_socket.local_addr().unwrap())
+            .unwrap();
+        receiver_socket
+            .connect(sender_socket.local_addr().unwrap())
+            .unwrap();
+        receiver_socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let socket2_receiver = socket2::SockRef::from(&receiver_socket);
+        socket2_receiver.set_recv_buffer_size(8 * 1024 * 1024).ok();
+
+        let (_, mut reader) = split_multiplexed(receiver_socket, MAX_PACKET_SIZE).unwrap();
+        let (mut writer, _) = split_multiplexed(sender_socket, MAX_PACKET_SIZE).unwrap();
+
+        let (packet_sender, packet_receiver) = mpsc::channel();
+        let (used_buffer_sender, used_buffer_receiver) = mpsc::channel();
+        for _ in 0..4 {
+            used_buffer_sender.send(vec![]).unwrap();
+        }
+        let stream_queues = HashMap::from([(
+            3_u16,
+            StreamRecvQueues {
+                used_buffer_sender: used_buffer_sender.clone(),
+                used_buffer_receiver,
+                packet_queue: packet_sender,
+            },
+        )]);
+
+        let payload = vec![0xAB_u8; FRAME_SIZE];
+        let shards = FRAME_SIZE.div_ceil(MAX_PACKET_SIZE - 14);
+        let mut receive_time = Duration::ZERO;
+        for index in 0..FRAMES {
+            let mut buffer = vec![0; 14];
+            buffer.extend_from_slice(&payload);
+            writer.send(3, index, &mut buffer).unwrap();
+
+            let start = Instant::now();
+            for _ in 0..shards {
+                assert!(reader.recv(&stream_queues).is_ok());
+            }
+            receive_time += start.elapsed();
+
+            let packet = packet_receiver.try_recv().unwrap();
+            assert_eq!(packet.buffer.len(), FRAME_SIZE + 14);
+            used_buffer_sender.send(packet.buffer).unwrap();
+        }
+
+        println!(
+            "UDP receive: {:?} per 100 KB frame ({} shards), {:?} per shard",
+            receive_time / FRAMES,
+            shards,
+            receive_time / (FRAMES * shards as u32)
+        );
+    }
+}

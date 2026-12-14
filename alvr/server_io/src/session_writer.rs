@@ -119,6 +119,53 @@ pub fn flush() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    // Run with: cargo test --release -p alvr_server_io -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_session_save_lock_hold_time() {
+        const ITERATIONS: u32 = 200;
+        let dir =
+            std::env::temp_dir().join(format!("alvr_lite_writer_bench_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        let session = SessionConfig::default();
+
+        // Upstream: serialization + write happen while the caller holds the session lock
+        let mut synchronous = Duration::ZERO;
+        let mut worst_synchronous = Duration::ZERO;
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            fs::write(&path, json::to_string_pretty(&session).unwrap()).unwrap();
+            let elapsed = start.elapsed();
+            synchronous += elapsed;
+            worst_synchronous = worst_synchronous.max(elapsed);
+        }
+
+        // ALVR Lite: the caller only clones the session and queues it
+        let mut queued = Duration::ZERO;
+        let mut worst_queued = Duration::ZERO;
+        for _ in 0..ITERATIONS {
+            let start = Instant::now();
+            save_session_async(session.clone(), &path);
+            let elapsed = start.elapsed();
+            queued += elapsed;
+            worst_queued = worst_queued.max(elapsed);
+        }
+        flush();
+
+        println!(
+            "session.json save, time spent by the caller (holding the global lock): upstream avg \
+             {:?} / max {:?}, ALVR Lite avg {:?} / max {:?}",
+            synchronous / ITERATIONS,
+            worst_synchronous,
+            queued / ITERATIONS,
+            worst_queued
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn async_save_then_flush_writes_latest_snapshot() {

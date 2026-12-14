@@ -2,7 +2,7 @@ use alvr_common::{DeviceMotion, LogEntry, LogSeverity, Pose, info};
 use alvr_packets::{ButtonValue, FaceData};
 use alvr_session::SessionConfig;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::OnceLock, time::Duration};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct StatisticsSummary {
@@ -193,6 +193,102 @@ impl Event {
     }
 }
 
+type EventSink = Box<dyn Fn(EventType) + Send + Sync>;
+
+static HIGH_FREQUENCY_EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
+
+/// ALVR Lite: install a direct sink for high frequency events (per-frame statistics and
+/// telemetry). Tracking/button/haptics events are opt-in debug logs and keep the normal path. Without a sink every event is serialized to JSON, passed through the logger,
+/// parsed back from JSON by the logging backend, formatted again and written to the log output.
+/// For per-frame events that work happened on the statistics thread while holding the statistics
+/// lock, which the encoder and compositor callbacks also need.
+/// High frequency events sent through the sink do not appear in the text log anymore.
+pub fn set_high_frequency_event_sink(sink: EventSink) {
+    HIGH_FREQUENCY_EVENT_SINK.set(sink).ok();
+}
+
+pub fn is_high_frequency_event(event_type: &EventType) -> bool {
+    matches!(
+        event_type,
+        EventType::GraphStatistics(_)
+            | EventType::StatisticsSummary(_)
+            | EventType::HardwareTelemetry(_)
+    )
+}
+
 pub fn send_event(event_type: EventType) {
+    if is_high_frequency_event(&event_type)
+        && let Some(sink) = HIGH_FREQUENCY_EVENT_SINK.get()
+    {
+        sink(event_type);
+        return;
+    }
+
     info!("{}", serde_json::to_string(&event_type).unwrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    // Run with: cargo test --release -p alvr_events -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_statistics_event_paths() {
+        const ITERATIONS: u32 = 200_000;
+        let event_type = EventType::GraphStatistics(GraphStatistics {
+            total_pipeline_latency_s: 0.071,
+            game_time_s: 0.012,
+            server_compositor_s: 0.001,
+            encoder_s: 0.004,
+            network_s: 0.006,
+            decoder_s: 0.005,
+            decoder_queue_s: 0.0002,
+            client_compositor_s: 0.002,
+            vsync_queue_s: 0.007,
+            client_fps: 72.0,
+            server_fps: 71.9,
+            bitrate_directives: BitrateDirectives::default(),
+            throughput_bps: 1.0e8,
+            bitrate_bps: 3.0e7,
+        });
+
+        // Upstream path: serialize for info!(), logging backend parses it back, builds the event,
+        // formats the log line
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let message = serde_json::to_string(black_box(&event_type)).unwrap();
+            let maybe_event = format!("{message}");
+            let parsed: EventType = serde_json::from_str(&maybe_event).unwrap();
+            let event = Event {
+                timestamp: "12:00:00.000".into(),
+                event_type: parsed,
+            };
+            let line = format!(
+                "{} [{}] {}",
+                event.timestamp,
+                event.event_type_string(),
+                event.message()
+            );
+            black_box((line, event));
+        }
+        let upstream = start.elapsed() / ITERATIONS;
+
+        // ALVR Lite path: build the event directly
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let event = Event {
+                timestamp: "12:00:00.000".into(),
+                event_type: black_box(&event_type).clone(),
+            };
+            black_box(event);
+        }
+        let lite = start.elapsed() / ITERATIONS;
+
+        println!(
+            "GraphStatistics event: upstream {upstream:?}/event, ALVR Lite {lite:?}/event \
+             (excluding the log write, which upstream also performs)"
+        );
+    }
 }
