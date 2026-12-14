@@ -229,8 +229,11 @@ e o APK do Quest. Para baixar: aba **Actions** do repositório → execução ma
   **Installation → Registered drivers**, clique em **Remove** no driver do ALVR original e depois em
   **Register ALVR driver**. Só um driver do ALVR pode ficar registrado. Para voltar ao original, faça o
   inverso pelo dashboard dele.
-- `alvr-lite-client-quest`: contém `alvr_client_android.apk`. Instale com
-  `adb install -r alvr_client_android.apk` ou pelo SideQuest (modo desenvolvedor ativo no Quest). Se
+- `alvr-lite-client-quest`: contém `alvr_client_android.apk`. Também é publicado solto nas
+  **Releases** do repositório. Com o modo desenvolvedor ativo, dá para instalar **direto no Quest**:
+  baixe o `.apk` pelo navegador do Quest, abra-o no app Arquivos e escolha o instalador de pacotes
+  (confirmado por um usuário no Quest 3). Pelo PC também funciona: `adb install -r
+  alvr_client_android.apk` ou SideQuest. Se
   a instalação de uma versão nova falhar com `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, desinstale o ALVR
   Lite antigo do Quest antes (a chave de assinatura muda quando o cache do Actions expira).
 
