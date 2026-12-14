@@ -6,6 +6,7 @@
 #include "FrameRender.h"
 #include "VideoEncoder.h"
 #include "VideoEncoderAMF.h"
+#include "VideoEncoderCrossAdapter.h"
 #include "VideoEncoderNVENC.h"
 #include "VideoEncoderVPL.h"
 #include "alvr_server/Utils.h"
@@ -66,7 +67,12 @@ public:
     void InsertIDR();
 
 private:
+    // ALVR Lite: called by encoders that can release the render GPU texture before the encode
+    // finishes (cross-adapter encoding). Encoder thread only.
+    void SignalSourceConsumed();
+
     CThreadEvent m_newFrameReady, m_encodeFinished;
+    bool m_sourceConsumedSignaled = false;
     std::shared_ptr<VideoEncoder> m_videoEncoder;
     bool m_bExiting;
     uint64_t m_presentationTime;

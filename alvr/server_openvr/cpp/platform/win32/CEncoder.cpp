@@ -22,6 +22,7 @@ void CEncoder::Initialize(std::shared_ptr<CD3DRender> d3dRender) {
     Exception vplException;
     Exception vceException;
     Exception nvencException;
+    Exception crossAdapterException;
 #ifdef ALVR_GPL
     Exception swException;
 
@@ -63,6 +64,19 @@ void CEncoder::Initialize(std::shared_ptr<CD3DRender> d3dRender) {
     } catch (Exception e) {
         vplException = e;
     }
+    // ALVR Lite: the render GPU has no usable hardware encoder (e.g. GeForce MX150/MX250/MX350).
+    // Encode on the integrated GPU instead of falling back to the CPU.
+    try {
+        Debug("Try to use VideoEncoderCrossAdapter.\n");
+        auto crossAdapterEncoder
+            = std::make_shared<VideoEncoderCrossAdapter>(d3dRender, encoderWidth, encoderHeight);
+        crossAdapterEncoder->SetSourceConsumedCallback([this]() { SignalSourceConsumed(); });
+        crossAdapterEncoder->Initialize();
+        m_videoEncoder = crossAdapterEncoder;
+        return;
+    } catch (Exception e) {
+        crossAdapterException = e;
+    }
 #ifdef ALVR_GPL
     try {
         Debug("Try to use VideoEncoderSW.\n");
@@ -73,18 +87,20 @@ void CEncoder::Initialize(std::shared_ptr<CD3DRender> d3dRender) {
         swException = e;
     }
     throw MakeException(
-        "All VideoEncoder are not available. VCE: %s, NVENC: %s, VPL: %s, SW: %s",
+        "All VideoEncoder are not available. VCE: %s, NVENC: %s, VPL: %s, CrossAdapter: %s, SW: %s",
         vceException.what(),
         nvencException.what(),
         vplException.what(),
+        crossAdapterException.what(),
         swException.what()
     );
 #else
     throw MakeException(
-        "All VideoEncoder are not available. VCE: %s, NVENC: %s, VPL: %s",
+        "All VideoEncoder are not available. VCE: %s, NVENC: %s, VPL: %s, CrossAdapter: %s",
         vceException.what(),
         nvencException.what(),
-        vplException.what()
+        vplException.what(),
+        crossAdapterException.what()
     );
 #endif
 }
@@ -128,6 +144,8 @@ void CEncoder::Run() {
         if (m_bExiting)
             break;
 
+        m_sourceConsumedSignaled = false;
+
         if (m_FrameRender->GetTexture()) {
             m_videoEncoder->Transmit(
                 m_FrameRender->GetTexture().Get(),
@@ -137,6 +155,17 @@ void CEncoder::Run() {
             );
         }
 
+        // If the encoder already released the source texture, the compositor may be working on
+        // the next frame: signaling again would let it overwrite a frame that was not read yet.
+        if (!m_sourceConsumedSignaled) {
+            m_encodeFinished.Set();
+        }
+    }
+}
+
+void CEncoder::SignalSourceConsumed() {
+    if (!m_sourceConsumedSignaled) {
+        m_sourceConsumedSignaled = true;
         m_encodeFinished.Set();
     }
 }
