@@ -1,0 +1,58 @@
+name: ALVR Lite release
+
+# Publishes a GitHub Release from the files of the latest successful "ALVR Lite build" run,
+# without rebuilding anything. Triggered by pushing a tag named lite-v*.
+# Release contents: the Quest client as a plain .apk (so the Quest browser can download it
+# directly) and the Windows streamer zip.
+
+on:
+  push:
+    tags: ["lite-v*"]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Find the latest successful build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh api "repos/${{ github.repository }}/actions/workflows/alvr-lite-build.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+            echo "No successful ALVR Lite build found" >&2
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "Using build run $run_id"
+
+      - name: Download the build files
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ steps.build.outputs.run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: release-files
+
+      - name: Check the files
+        run: |
+          ls -la release-files
+          test -f release-files/alvr_client_android.apk
+          test -f release-files/alvr_streamer_windows.zip
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ALVR Lite ${{ github.ref_name }}
+          body_path: docs/alvr-lite/RELEASE.md
+          prerelease: true
+          files: |
+            release-files/alvr_client_android.apk
+            release-files/alvr_streamer_windows.zip

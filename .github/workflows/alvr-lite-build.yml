@@ -6,6 +6,11 @@ name: ALVR Lite build
 on:
   push:
     branches: ["**"]
+    # Documentation and release-only changes do not need a rebuild
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/workflows/alvr-lite-release.yml"
   workflow_dispatch:
 
 concurrency:
