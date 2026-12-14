@@ -1,13 +1,17 @@
 name: ALVR Lite release
 
 # Publishes a GitHub Release from the files of the latest successful "ALVR Lite build" run,
-# without rebuilding anything. Triggered by pushing a tag named lite-v*.
+# without rebuilding anything. Triggered when the version in .github/alvr-lite-release-version
+# changes (the tag is created by this workflow), or by pushing a tag named lite-v*.
 # Release contents: the Quest client as a plain .apk (so the Quest browser can download it
 # directly) and the Windows streamer zip.
 
 on:
   push:
+    branches: ["**"]
     tags: ["lite-v*"]
+    # Branch pushes only publish when the version file changes (path filters do not apply to tags)
+    paths: [".github/alvr-lite-release-version"]
 
 permissions:
   contents: write
@@ -18,6 +22,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+
+      - name: Release tag
+        id: tag
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="$(tr -d '[:space:]' < .github/alvr-lite-release-version)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $tag"
 
       - name: Find the latest successful build
         id: build
@@ -49,8 +64,9 @@ jobs:
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ALVR Lite ${{ github.ref_name }}
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ALVR Lite ${{ steps.tag.outputs.tag }}
           body_path: docs/alvr-lite/RELEASE.md
           prerelease: true
           files: |

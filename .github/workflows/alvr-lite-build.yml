@@ -11,6 +11,7 @@ on:
       - "**.md"
       - "docs/**"
       - ".github/workflows/alvr-lite-release.yml"
+      - ".github/alvr-lite-release-version"
   workflow_dispatch:
 
 concurrency:
