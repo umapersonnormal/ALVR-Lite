@@ -223,10 +223,14 @@ def sample_lhm_cpu_temperature():
 
 
 def sample_system(use_lhm):
-    sample = {"cpu_usage_percent": None, "cpu_frequency_mhz": None, "ram_used_mb": None,
-              "cpu_temperature_c": None}
+    sample = {"cpu_usage_percent": None, "cpu_max_core_usage_percent": None,
+              "cpu_frequency_mhz": None, "ram_used_mb": None, "cpu_temperature_c": None}
     if psutil:
-        sample["cpu_usage_percent"] = psutil.cpu_percent(interval=None)
+        per_core = psutil.cpu_percent(interval=None, percpu=True)
+        if per_core:
+            sample["cpu_usage_percent"] = sum(per_core) / len(per_core)
+            # A single saturated core limits the framerate even when the average looks low
+            sample["cpu_max_core_usage_percent"] = max(per_core)
         frequency = psutil.cpu_freq()
         if frequency:
             sample["cpu_frequency_mhz"] = frequency.current
@@ -330,7 +334,7 @@ def record(args):
 
     def hardware_loop():
         if psutil:
-            psutil.cpu_percent(interval=None)
+            psutil.cpu_percent(interval=None, percpu=True)
         while not stop.is_set():
             t = time.monotonic() - start_time
             sample = {"t": t}
@@ -476,6 +480,9 @@ def summarize(args, frames, hardware, telemetry):
             100.0 * sum(power_throttling) / len(power_throttling) if power_throttling else None
         ),
         "cpu_usage_percent": hardware_value("cpu_usage_percent", "cpu_usage_percent"),
+        "cpu_max_core_usage_percent": hardware_value(
+            "cpu_max_core_usage_percent", "cpu_max_core_usage_percent"
+        ),
         "cpu_frequency_mhz": hardware_value("cpu_frequency_mhz", "cpu_frequency_mhz"),
         "cpu_temperature_c": hardware_value("cpu_temperature_c", "cpu_temperature_c"),
         "ram_used_mb": hardware_value("ram_used_mb", "ram_used_mb"),
@@ -542,6 +549,7 @@ COMPARED_METRICS = [
     (("gpu_clock_mhz", "mean"), "GPU clock (MHz)", None),
     (("gpu_thermal_throttling_percent_of_time",), "GPU thermal throttling (% time)", False),
     (("cpu_usage_percent", "mean"), "CPU usage (%)", False),
+    (("cpu_max_core_usage_percent", "mean"), "Busiest CPU core (%)", False),
     (("cpu_temperature_c", "mean"), "CPU temperature (°C, mean)", False),
     (("cpu_temperature_c", "max"), "CPU temperature (°C, max)", False),
     (("ram_used_mb", "mean"), "RAM used (MB)", False),

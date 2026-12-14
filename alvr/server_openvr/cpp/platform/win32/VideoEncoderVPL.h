@@ -38,6 +38,7 @@ private:
     void InitVpl();
     void InitVplEncode();
     mfxFrameSurface1* VplImportTexture(ID3D11Texture2D* texture);
+    void ApplyBitrate(mfxVideoParam& params, uint64_t bitrateBps);
     void LogImplementationInfo();
 
     std::shared_ptr<CD3DRender> m_pD3DRender;

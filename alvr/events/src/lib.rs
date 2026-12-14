@@ -82,6 +82,8 @@ pub struct HardwareTelemetry {
 
     pub cpu_temperature_c: Option<f32>,
     pub cpu_usage_percent: Option<f32>,
+    #[serde(default)]
+    pub cpu_max_core_usage_percent: Option<f32>,
     pub cpu_frequency_mhz: Option<f32>,
     pub ram_used_mb: Option<f32>,
     pub ram_total_mb: Option<f32>,

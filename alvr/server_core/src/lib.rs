@@ -252,7 +252,14 @@ impl ServerCoreContext {
             haptics_sender: Mutex::new(None),
         });
 
-        let webserver_runtime = Runtime::new().unwrap();
+        // ALVR Lite: the web server only serves the dashboard; the default runtime spawns one
+        // worker per logical core (8 on a 4-core laptop CPU) competing with the game and SteamVR.
+        let webserver_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("alvr-web")
+            .enable_all()
+            .build()
+            .unwrap();
         webserver_runtime.spawn({
             let connection_context = Arc::clone(&connection_context);
             async move { alvr_common::show_err(web_server::web_server(connection_context).await) }

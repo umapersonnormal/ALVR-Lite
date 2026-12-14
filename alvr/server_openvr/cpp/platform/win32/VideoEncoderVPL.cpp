@@ -1,4 +1,6 @@
 #include "VideoEncoderVPL.h"
+
+#include <algorithm>
 #include "alvr_server/Logger.h"
 #include "alvr_server/Utils.h"
 #include "alvr_server/bindings.h"
@@ -72,14 +74,25 @@ void VideoEncoderVPL::Transmit(
 
     auto dynParams = GetDynamicEncoderParams();
     if (dynParams.updated) {
-        m_vplEncodeParams.mfx.TargetKbps = dynParams.bitrate_bps / 1000;
-        MFXVideoENCODE_Reset(m_vplSession, &m_vplEncodeParams);
+        // ALVR Lite: go through ApplyBitrate (16-bit TargetKbps overflow fix, VBV size). If the
+        // runtime refuses the new rate control parameters, keep encoding with the previous ones.
+        mfxVideoParam previousParams = m_vplEncodeParams;
+        ApplyBitrate(m_vplEncodeParams, static_cast<uint64_t>(dynParams.bitrate_bps));
+        mfxStatus resetStatus = MFXVideoENCODE_Reset(m_vplSession, &m_vplEncodeParams);
+        if (resetStatus < MFX_ERR_NONE) {
+            VPL_WARN("bitrate reset refused (%d), keeping previous rate control", resetStatus);
+            m_vplEncodeParams = previousParams;
+            MFXVideoENCODE_Reset(m_vplSession, &m_vplEncodeParams);
+        }
     }
 
     auto encSurface = VplImportTexture(pTexture);
 
     mfxEncodeCtrl encodeCtrl = {};
-    encodeCtrl.FrameType = insertIDR ? MFX_FRAMETYPE_IDR : 0;
+    // ALVR Lite: a forced IDR must be flagged as I + REF + IDR (as in the VPL reference GOP
+    // pattern); IDR alone is not a complete frame type.
+    encodeCtrl.FrameType
+        = insertIDR ? (MFX_FRAMETYPE_I | MFX_FRAMETYPE_REF | MFX_FRAMETYPE_IDR) : 0;
 
     mfxStatus sts = MFX_ERR_NONE;
     mfxSyncPoint syncp = {};
@@ -184,8 +197,13 @@ void VideoEncoderVPL::InitVplEncode() {
     m_vplEncodeParams.mfx.CodecId = m_vplCodec;
     m_vplEncodeParams.mfx.CodecProfile = m_vplCodecProfile;
     m_vplEncodeParams.mfx.TargetUsage = m_vplQualityPreset;
-    m_vplEncodeParams.mfx.TargetKbps = m_bitrateInMBits * 1000;
     m_vplEncodeParams.mfx.RateControlMethod = m_vplRateControlMode;
+    ApplyBitrate(m_vplEncodeParams, static_cast<uint64_t>(m_bitrateInMBits) * 1000000);
+    // ALVR Lite: low latency GOP. No B-frames (no reordering delay) and no periodic I-frames:
+    // IDRs are only produced when ALVR asks for them, so there are no regular bitrate spikes.
+    m_vplEncodeParams.mfx.GopRefDist = 1;
+    m_vplEncodeParams.mfx.GopPicSize = 0xFFFF;
+    m_vplEncodeParams.mfx.IdrInterval = 0;
     m_vplEncodeParams.mfx.FrameInfo.FrameRateExtN = m_refreshRate;
     m_vplEncodeParams.mfx.FrameInfo.FrameRateExtD = 1;
     m_vplEncodeParams.mfx.FrameInfo.FourCC = m_vplColorFormat;
@@ -211,6 +229,28 @@ void VideoEncoderVPL::InitVplEncode() {
 
     // Initialize ENCODE
     VPL_VERIFY(MFXVideoENCODE_Init(m_vplSession, &m_vplEncodeParams));
+}
+
+// ALVR Lite: rate control parameters.
+// - TargetKbps/MaxKbps/BufferSizeInKB are 16-bit: above 65535 kbps they must be expressed with
+//   BRCParamMultiplier, otherwise the value wraps around (e.g. 100 Mbps became ~34 Mbps).
+// - VBV buffer of ~1.1 frames, like the AMF encoder: frame sizes stay close to the average, which
+//   avoids bursts that the Wi-Fi link turns into late or lost frames.
+void VideoEncoderVPL::ApplyBitrate(mfxVideoParam& params, uint64_t bitrateBps) {
+    const uint64_t kbps = std::max<uint64_t>(bitrateBps / 1000, 100);
+    const uint64_t fps = std::max<uint64_t>(m_refreshRate, 1);
+    const uint64_t bufferKB = std::max<uint64_t>(kbps * 11 / 10 / fps / 8, 1);
+
+    const uint64_t largest = std::max(kbps, bufferKB);
+    const uint64_t multiplier = (largest + 0xFFFF - 1) / 0xFFFF;
+
+    params.mfx.BRCParamMultiplier = static_cast<mfxU16>(multiplier);
+    params.mfx.TargetKbps = static_cast<mfxU16>(kbps / multiplier);
+    params.mfx.MaxKbps = params.mfx.TargetKbps;
+    params.mfx.BufferSizeInKB = static_cast<mfxU16>(std::max<uint64_t>(bufferKB / multiplier, 1));
+    params.mfx.InitialDelayInKB = static_cast<mfxU16>(
+        std::max<uint64_t>(params.mfx.BufferSizeInKB / 2, 1)
+    );
 }
 
 mfxFrameSurface1* VideoEncoderVPL::VplImportTexture(ID3D11Texture2D* texture) {

@@ -9,9 +9,9 @@
 // and heats up the laptop.
 //
 // This encoder:
-// 1. Copies the composed frame on the render GPU into a CPU-readable staging texture.
-// 2. Releases the render GPU (the compositor can start the next frame) as soon as the readback is
-//    done.
+// 1. Queues a copy of the composed frame into a CPU-readable staging texture on the render GPU
+//    and immediately releases the compositor (D3D11 command ordering protects the source texture).
+// 2. Waits for the readback off the compositor critical path, without holding the device lock.
 // 3. Uploads the frame to a texture on the encode adapter and runs the existing VPL (Intel) or AMF
 //    (AMD) encoder there, overlapped with the composition of the next frame.
 

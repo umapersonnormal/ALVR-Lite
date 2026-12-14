@@ -395,14 +395,28 @@ impl DataSources {
                         match ws.read() {
                             Ok(tungstenite::Message::Text(json_string)) => {
                                 debug!("Server event: {json_string}");
-                                if let Ok(event) = serde_json::from_str(&json_string) {
+                                if let Ok(event) =
+                                    serde_json::from_str::<alvr_events::Event>(&json_string)
+                                {
+                                    // ALVR Lite: per-frame statistics arrive ~72 times per
+                                    // second. Repainting the dashboard for each one kept it
+                                    // rendering at the stream framerate while playing; 4 Hz is
+                                    // enough to read the numbers.
+                                    let high_frequency =
+                                        alvr_events::is_high_frequency_event(&event.event_type);
+
                                     events_sender
                                         .send(PolledEvent {
                                             inner: event,
                                             from_dashboard: false,
                                         })
                                         .ok();
-                                    context.request_repaint();
+
+                                    if high_frequency {
+                                        context.request_repaint_after(Duration::from_millis(250));
+                                    } else {
+                                        context.request_repaint();
+                                    }
                                 }
                             }
                             Err(e) => {

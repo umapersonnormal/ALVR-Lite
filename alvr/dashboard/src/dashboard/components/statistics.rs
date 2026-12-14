@@ -102,7 +102,10 @@ impl StatisticsTab {
         ui.label(RichText::new(title).size(20.0));
 
         let canvas_response = Frame::canvas(ui.style()).show(ui, |ui| {
-            ui.ctx().request_repaint();
+            // ALVR Lite: 4 refreshes per second are enough to read the graphs; repainting at the
+            // monitor refresh rate cost CPU/GPU time while playing
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
             let size = available_width * vec2(1.0, 0.2);
 
             let (_id, canvas_rect) = ui.allocate_space(size);
@@ -605,10 +608,11 @@ impl StatisticsTab {
                     ui.label(format_optional(t.cpu_temperature_c, " °C", 0));
                     ui.end_row();
 
-                    ui.label("CPU usage / clock");
+                    ui.label("CPU usage (avg / busiest core) / clock");
                     ui.label(format!(
-                        "{} / {}",
+                        "{} / {} / {}",
                         format_optional(t.cpu_usage_percent, "%", 0),
+                        format_optional(t.cpu_max_core_usage_percent, "%", 0),
                         format_optional(t.cpu_frequency_mhz, " MHz", 0)
                     ));
                     ui.label("RAM (system / streamer)");

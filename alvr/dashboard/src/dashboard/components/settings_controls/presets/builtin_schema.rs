@@ -39,21 +39,30 @@ struct PerformanceProfile {
     max_bitrate_mbps: u64,
     // AMF/VAAPI/VPL quality preset and NVENC preset
     encoder_preset: (&'static str, &'static str),
-    client_sharpening: bool,
+    // Snapdragon GSR upscaling on the headset: sharper image for free on the PC side
+    headset_upscale_factor: Option<f32>,
     // Maximum controller extrapolation; None = upstream behavior
     max_controller_prediction_ms: Option<u64>,
     disable_extra_tracking: bool,
 }
 
+const FOVEATION_STRONG: ([f32; 2], [f32; 2]) = ([0.45, 0.40], [4.0, 5.0]);
+const FOVEATION_MEDIUM: ([f32; 2], [f32; 2]) = ([0.66, 0.60], [6.0, 6.0]);
+const FOVEATION_LIGHT: ([f32; 2], [f32; 2]) = ([0.80, 0.80], [8.0, 8.0]);
+
+// The render resolution is what costs framerate on a GeForce MX350. Image clarity is improved
+// with things that are (almost) free for the PC when the video is hardware encoded: bitrate,
+// lighter foveation, upscaling and sharpening on the headset.
 const PERFORMANCE_PROFILES: [PerformanceProfile; 4] = [
     PerformanceProfile {
         name: "Ultra Performance",
         view_width: 1280,
         codec: "H264",
-        foveation: ([0.45, 0.40], [4.0, 5.0]),
-        max_bitrate_mbps: 30,
+        // Strong foveation keeps this profile usable even if the video ends up CPU encoded
+        foveation: FOVEATION_STRONG,
+        max_bitrate_mbps: 40,
         encoder_preset: ("Speed", "P1"),
-        client_sharpening: true,
+        headset_upscale_factor: Some(1.5),
         max_controller_prediction_ms: Some(50),
         disable_extra_tracking: true,
     },
@@ -61,10 +70,10 @@ const PERFORMANCE_PROFILES: [PerformanceProfile; 4] = [
         name: "Performance",
         view_width: 1536,
         codec: "H264",
-        foveation: ([0.45, 0.40], [4.0, 5.0]),
-        max_bitrate_mbps: 45,
+        foveation: FOVEATION_MEDIUM,
+        max_bitrate_mbps: 70,
         encoder_preset: ("Speed", "P1"),
-        client_sharpening: true,
+        headset_upscale_factor: Some(1.3),
         max_controller_prediction_ms: Some(50),
         disable_extra_tracking: false,
     },
@@ -72,10 +81,10 @@ const PERFORMANCE_PROFILES: [PerformanceProfile; 4] = [
         name: "Balanced",
         view_width: 1856,
         codec: "Hevc",
-        foveation: ([0.66, 0.60], [6.0, 6.0]),
-        max_bitrate_mbps: 70,
+        foveation: FOVEATION_LIGHT,
+        max_bitrate_mbps: 90,
         encoder_preset: ("Speed", "P1"),
-        client_sharpening: false,
+        headset_upscale_factor: None,
         max_controller_prediction_ms: Some(60),
         disable_extra_tracking: false,
     },
@@ -83,10 +92,10 @@ const PERFORMANCE_PROFILES: [PerformanceProfile; 4] = [
         name: "Quality",
         view_width: 2144,
         codec: "Hevc",
-        foveation: ([0.80, 0.80], [8.0, 8.0]),
+        foveation: FOVEATION_LIGHT,
         max_bitrate_mbps: 100,
         encoder_preset: ("Balanced", "P3"),
-        client_sharpening: false,
+        headset_upscale_factor: None,
         max_controller_prediction_ms: None,
         disable_extra_tracking: false,
     },
@@ -193,10 +202,15 @@ pub fn performance_profile_schema() -> PresetSchemaNode {
                     &format!("{VIDEO}.bitrate.mode.Adaptive.min_throughput_mbps.content"),
                     "10",
                 ),
-                // Headset-side sharpening is free for the PC and counters the lower resolution
+                // Headset-side processing is free for the PC. GSR already sharpens edges, so the
+                // runtime sharpening filter is not stacked on top of it.
                 bool_modifier(
                     &format!("{VIDEO}.clientside_post_processing.enabled"),
-                    profile.client_sharpening,
+                    false,
+                ),
+                bool_modifier(
+                    &format!("{VIDEO}.upscaling.enabled"),
+                    profile.headset_upscale_factor.is_some(),
                 ),
                 // Thermal governor
                 bool_modifier(&format!("{VIDEO}.adaptive_governor.enabled"), true),
@@ -208,14 +222,14 @@ pub fn performance_profile_schema() -> PresetSchemaNode {
                 ),
             ];
 
-            if profile.client_sharpening {
-                modifiers.push(string_modifier(
-                    &format!("{VIDEO}.clientside_post_processing.content.sharpening.variant"),
-                    "Normal",
+            if let Some(factor) = profile.headset_upscale_factor {
+                modifiers.push(num_modifier(
+                    &format!("{VIDEO}.upscaling.content.upscale_factor"),
+                    &factor.to_string(),
                 ));
-                modifiers.push(string_modifier(
-                    &format!("{VIDEO}.clientside_post_processing.content.super_sampling.variant"),
-                    "Disabled",
+                modifiers.push(bool_modifier(
+                    &format!("{VIDEO}.upscaling.content.edge_direction"),
+                    true,
                 ));
             }
 
@@ -259,10 +273,13 @@ pub fn performance_profile_schema() -> PresetSchemaNode {
         strings: [(
             "help".into(),
             "ALVR Lite profiles for low-end GPUs (tuned for GeForce MX350-class laptops + Quest 3 at 72 Hz).
-Ultra Performance: 1280 px per eye, H264, strong foveation, 30 Mbps cap, face/body tracking off.
-Performance: 1536 px per eye. Balanced: 1856 px, HEVC. Quality: 2144 px (upstream default), HEVC.
+The game render resolution is what costs framerate; clarity comes from things that are almost free
+for the PC when the video is hardware encoded (bitrate, lighter foveation, headset upscaling).
+Ultra Performance: 1280 px per eye, strong foveation, 40 Mbps, 1.5x upscaling on the headset.
+Performance: 1536 px, medium foveation, 70 Mbps, 1.3x upscaling. Balanced: 1856 px, HEVC.
+Quality: 2144 px (upstream default), HEVC.
 Custom: shown when the settings were changed manually; selecting it changes nothing.
-Lower the in-game graphics settings too: the game rendering is usually the biggest cost."
+Lower the in-game graphics settings too."
                 .into(),
         )]
         .into_iter()
@@ -787,6 +804,10 @@ mod tests {
 
             let settings = manager.settings();
             assert_eq!(settings.video.preferred_fps, 72.0);
+            assert_eq!(
+                settings.video.upscaling.enabled(),
+                profile.headset_upscale_factor.is_some()
+            );
             assert!(settings.video.adaptive_governor.enabled());
             assert!(settings.video.foveated_encoding.enabled());
         }

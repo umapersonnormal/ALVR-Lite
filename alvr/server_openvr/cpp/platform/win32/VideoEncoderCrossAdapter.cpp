@@ -6,6 +6,7 @@
 #include "alvr_server/Utils.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <dxgi1_2.h>
 
@@ -302,14 +303,38 @@ void VideoEncoderCrossAdapter::Transmit(
     const size_t rowBytes = static_cast<size_t>(m_sourceDesc.Width) * layout.bytesPerPixel;
     const UINT rows = m_sourceDesc.Height * layout.rowsTimesTwo / 2;
 
-    // 1. GPU copy into the readback texture. Map() then waits (in the driver, without spinning)
-    // for the copy to complete. The compositor is waiting for this thread anyway.
+    // 1. Queue the GPU copy into the readback texture and release the compositor right away.
+    // D3D11 executes the commands of the immediate context in order, so the next frame (which the
+    // compositor renders into pTexture) is only drawn after this copy has read it: there is no
+    // need to wait for the copy to complete before letting the compositor go on. This takes the
+    // PCIe transfer and the CPU copy out of the compositor critical path.
     renderContext->CopyResource(m_readbackTexture.Get(), pTexture);
+    renderContext->Flush();
+    NotifySourceConsumed();
 
+    // Wait for the copy without blocking inside Map(): with D3D11 multithread protection a
+    // blocking Map would hold the device lock and stall the compositor thread while it waits.
     D3D11_MAPPED_SUBRESOURCE source = {};
-    HRESULT hr = renderContext->Map(m_readbackTexture.Get(), 0, D3D11_MAP_READ, 0, &source);
-    if (FAILED(hr)) {
-        NotifySourceConsumed();
+    HRESULT hr;
+    const auto waitStart = std::chrono::steady_clock::now();
+    while (true) {
+        hr = renderContext->Map(
+            m_readbackTexture.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &source
+        );
+        if (hr != DXGI_ERROR_WAS_STILL_DRAWING) {
+            break;
+        }
+
+        const auto waited = std::chrono::steady_clock::now() - waitStart;
+        if (waited > std::chrono::milliseconds(200)) {
+            break;
+        } else if (waited < std::chrono::microseconds(500)) {
+            SwitchToThread();
+        } else {
+            Sleep(1);
+        }
+    }
+    if (FAILED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         if (m_framesSkipped++ % 100 == 0) {
             Warn("CrossAdapter: readback Map failed HR=%p, frame skipped\n", hr);
         }
@@ -320,7 +345,6 @@ void VideoEncoderCrossAdapter::Transmit(
     hr = encodeContext->Map(m_uploadTexture.Get(), 0, D3D11_MAP_WRITE, 0, &destination);
     if (FAILED(hr)) {
         renderContext->Unmap(m_readbackTexture.Get(), 0);
-        NotifySourceConsumed();
         if (m_framesSkipped++ % 100 == 0) {
             Warn("CrossAdapter: upload Map failed HR=%p, frame skipped\n", hr);
         }
@@ -349,10 +373,7 @@ void VideoEncoderCrossAdapter::Transmit(
     encodeContext->Unmap(m_uploadTexture.Get(), 0);
     renderContext->Unmap(m_readbackTexture.Get(), 0);
 
-    // 3. The render GPU texture is free: let the compositor start the next frame while the frame is
-    // encoded on the other adapter
-    NotifySourceConsumed();
-
+    // 3. Upload and encode on the other adapter
     encodeContext->CopyResource(m_encodeTexture.Get(), m_uploadTexture.Get());
 
     m_innerEncoder->Transmit(m_encodeTexture.Get(), presentationTime, targetTimestampNs, insertIDR);

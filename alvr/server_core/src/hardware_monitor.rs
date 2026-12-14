@@ -269,15 +269,191 @@ mod nvml {
     }
 }
 
+/// Windows: ACPI thermal zone temperatures through the "Thermal Zone Information" performance
+/// counters (pdh.dll, loaded at runtime). Unlike WMI MSAcpi_ThermalZoneTemperature this works without
+/// administrator rights. On most laptops the hottest zone follows the CPU package, which on Intel
+/// also contains the integrated GPU.
+#[cfg(windows)]
+mod windows_thermal {
+    use libloading::Library;
+    use std::{ffi::c_void, ptr};
+
+    type PdhStatus = u32;
+    type Handle = *mut c_void;
+
+    const ERROR_SUCCESS: PdhStatus = 0;
+    const PDH_MORE_DATA: PdhStatus = 0x8000_07D2;
+    const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+    const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValue {
+        status: u32,
+        // The value is a union of 8-byte members: on x64 it starts at offset 8
+        value: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValueItem {
+        name: *const u16,
+        value: PdhFmtCounterValue,
+    }
+
+    type OpenQueryFn = unsafe extern "system" fn(*const u16, usize, *mut Handle) -> PdhStatus;
+    type AddCounterFn =
+        unsafe extern "system" fn(Handle, *const u16, usize, *mut Handle) -> PdhStatus;
+    type CollectFn = unsafe extern "system" fn(Handle) -> PdhStatus;
+    type GetArrayFn = unsafe extern "system" fn(
+        Handle,
+        u32,
+        *mut u32,
+        *mut u32,
+        *mut PdhFmtCounterValueItem,
+    ) -> PdhStatus;
+    type CloseQueryFn = unsafe extern "system" fn(Handle) -> PdhStatus;
+
+    pub struct ThermalZones {
+        _library: Library,
+        query: Handle,
+        counter: Handle,
+        collect: CollectFn,
+        get_array: GetArrayFn,
+        close_query: CloseQueryFn,
+        buffer: Vec<PdhFmtCounterValueItem>,
+    }
+
+    // Safety: PDH handles can be used from any thread; this object is only used by one thread
+    unsafe impl Send for ThermalZones {}
+
+    impl ThermalZones {
+        pub fn new() -> Option<Self> {
+            // Safety: pdh.dll is a system library and the signatures match pdh.h
+            unsafe {
+                let library = Library::new("pdh.dll").ok()?;
+                let open_query = *library.get::<OpenQueryFn>(b"PdhOpenQueryW\0").ok()?;
+                let add_counter = *library
+                    .get::<AddCounterFn>(b"PdhAddEnglishCounterW\0")
+                    .ok()?;
+                let collect = *library.get::<CollectFn>(b"PdhCollectQueryData\0").ok()?;
+                let get_array = *library
+                    .get::<GetArrayFn>(b"PdhGetFormattedCounterArrayW\0")
+                    .ok()?;
+                let close_query = *library.get::<CloseQueryFn>(b"PdhCloseQuery\0").ok()?;
+
+                let mut query = ptr::null_mut();
+                if open_query(ptr::null(), 0, &mut query) != ERROR_SUCCESS {
+                    return None;
+                }
+
+                let path = "\\Thermal Zone Information(*)\\Temperature"
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect::<Vec<u16>>();
+                let mut counter = ptr::null_mut();
+                if add_counter(query, path.as_ptr(), 0, &mut counter) != ERROR_SUCCESS {
+                    close_query(query);
+                    return None;
+                }
+
+                // Prime the counter
+                collect(query);
+
+                Some(Self {
+                    _library: library,
+                    query,
+                    counter,
+                    collect,
+                    get_array,
+                    close_query,
+                    buffer: Vec::new(),
+                })
+            }
+        }
+
+        /// Hottest thermal zone, in °C
+        pub fn max_temperature_c(&mut self) -> Option<f32> {
+            // Safety: the buffer size and item count come from PDH itself, and the buffer is
+            // allocated with enough items for the size PDH asked for
+            unsafe {
+                if (self.collect)(self.query) != ERROR_SUCCESS {
+                    return None;
+                }
+
+                let format = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+                let mut buffer_size = 0_u32;
+                let mut item_count = 0_u32;
+                let status = (self.get_array)(
+                    self.counter,
+                    format,
+                    &mut buffer_size,
+                    &mut item_count,
+                    ptr::null_mut(),
+                );
+                if status != PDH_MORE_DATA || buffer_size == 0 {
+                    return None;
+                }
+
+                // The buffer also holds the instance name strings after the items
+                let item_size = std::mem::size_of::<PdhFmtCounterValueItem>();
+                let capacity = (buffer_size as usize).div_ceil(item_size) + 1;
+                self.buffer.clear();
+                self.buffer.resize(
+                    capacity,
+                    PdhFmtCounterValueItem {
+                        name: ptr::null(),
+                        value: PdhFmtCounterValue {
+                            status: 0,
+                            value: 0.0,
+                        },
+                    },
+                );
+                let mut buffer_size = (capacity * item_size) as u32;
+
+                if (self.get_array)(
+                    self.counter,
+                    format,
+                    &mut buffer_size,
+                    &mut item_count,
+                    self.buffer.as_mut_ptr(),
+                ) != ERROR_SUCCESS
+                {
+                    return None;
+                }
+
+                self.buffer
+                    .iter()
+                    .take(item_count as usize)
+                    .filter(|item| item.value.status == ERROR_SUCCESS)
+                    // The counter is in Kelvin
+                    .map(|item| (item.value.value - 273.15) as f32)
+                    .filter(|t| t.is_finite() && *t > 5.0 && *t < 125.0)
+                    .reduce(f32::max)
+            }
+        }
+    }
+
+    impl Drop for ThermalZones {
+        fn drop(&mut self) {
+            // Safety: query was opened in new()
+            unsafe { (self.close_query)(self.query) };
+        }
+    }
+}
+
 struct SystemSampler {
     system: sysinfo::System,
     components: sysinfo::Components,
     pid: Option<sysinfo::Pid>,
+    #[cfg(windows)]
+    thermal_zones: Option<windows_thermal::ThermalZones>,
 }
 
 struct SystemSample {
     cpu_temperature_c: Option<f32>,
     cpu_usage_percent: Option<f32>,
+    cpu_max_core_usage_percent: Option<f32>,
     cpu_frequency_mhz: Option<f32>,
     ram_used_mb: Option<f32>,
     ram_total_mb: Option<f32>,
@@ -290,6 +466,8 @@ impl SystemSampler {
             system: sysinfo::System::new(),
             components: sysinfo::Components::new_with_refreshed_list(),
             pid: sysinfo::get_current_pid().ok(),
+            #[cfg(windows)]
+            thermal_zones: windows_thermal::ThermalZones::new(),
         }
     }
 
@@ -334,12 +512,27 @@ impl SystemSampler {
                 label.contains("acpi") || label.contains("thermal")
             })
         });
+        #[cfg(windows)]
+        let cpu_temperature_c = cpu_temperature_c.or_else(|| {
+            self.thermal_zones
+                .as_mut()
+                .and_then(|zones| zones.max_temperature_c())
+        });
+
+        // A single saturated core (e.g. the game main thread) limits the framerate even when the
+        // average CPU usage looks low
+        let cpu_max_core_usage_percent = cpus
+            .iter()
+            .map(|cpu| cpu.cpu_usage())
+            .filter(|usage| usage.is_finite())
+            .reduce(f32::max);
 
         let total_memory = self.system.total_memory();
 
         SystemSample {
             cpu_temperature_c,
             cpu_usage_percent: Some(self.system.global_cpu_usage()),
+            cpu_max_core_usage_percent,
             cpu_frequency_mhz,
             ram_used_mb: (total_memory > 0)
                 .then(|| self.system.used_memory() as f32 / (1024.0 * 1024.0)),
@@ -539,6 +732,7 @@ fn monitor_loop(ctx: &ConnectionContext, running: &AtomicBool) {
             gpu_power_throttling: gpu.power_throttling,
             cpu_temperature_c: system.cpu_temperature_c,
             cpu_usage_percent: system.cpu_usage_percent,
+            cpu_max_core_usage_percent: system.cpu_max_core_usage_percent,
             cpu_frequency_mhz: system.cpu_frequency_mhz,
             ram_used_mb: system.ram_used_mb,
             ram_total_mb: system.ram_total_mb,
