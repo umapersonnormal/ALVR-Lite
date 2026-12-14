@@ -160,6 +160,9 @@ impl eframe::App for Dashboard {
                 EventType::StatisticsSummary(statistics) => {
                     self.statistics_tab.update_statistics(statistics)
                 }
+                EventType::HardwareTelemetry(telemetry) => {
+                    self.statistics_tab.update_hardware_telemetry(*telemetry)
+                }
                 EventType::Session(session) => {
                     let settings = session.to_settings();
 

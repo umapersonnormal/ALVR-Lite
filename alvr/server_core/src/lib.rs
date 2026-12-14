@@ -3,6 +3,7 @@ mod c_api;
 mod connection;
 mod hand_gestures;
 mod haptics;
+mod hardware_monitor;
 mod input_mapping;
 mod logging_backend;
 mod sockets;
@@ -202,6 +203,7 @@ pub struct ServerCoreContext {
     connection_context: Arc<ConnectionContext>,
     connection_thread: Arc<RwLock<Option<JoinHandle<()>>>>,
     webserver_runtime: Option<Runtime>,
+    hardware_monitor: Option<hardware_monitor::HardwareMonitor>,
 }
 
 impl ServerCoreContext {
@@ -256,12 +258,17 @@ impl ServerCoreContext {
             async move { alvr_common::show_err(web_server::web_server(connection_context).await) }
         });
 
+        let hardware_monitor = Some(hardware_monitor::HardwareMonitor::start(Arc::clone(
+            &connection_context,
+        )));
+
         (
             Self {
                 lifecycle_state: Arc::new(RwLock::new(LifecycleState::StartingUp)),
                 connection_context,
                 connection_thread: Arc::new(RwLock::new(None)),
                 webserver_runtime: Some(webserver_runtime),
+                hardware_monitor,
             },
             events_receiver,
         )
@@ -476,6 +483,10 @@ impl ServerCoreContext {
                     payload: nal_buffer,
                 });
                 if matches!(sender_result, Err(TrySendError::Full(_))) {
+                    if let Some(stats) = &mut *self.connection_context.statistics_manager.write() {
+                        stats.report_server_frame_dropped();
+                    }
+
                     STREAM_CORRUPTED.store(true, Ordering::SeqCst);
                     self.connection_context
                         .events_sender
@@ -562,6 +573,8 @@ impl Drop for ServerCoreContext {
 
         // Invoke connection runtimes shutdown
         *self.lifecycle_state.write() = LifecycleState::ShuttingDown;
+
+        self.hardware_monitor.take();
 
         dbg_server_core!("Setting clients as Disconnecting");
         {

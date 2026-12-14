@@ -1,5 +1,5 @@
 use crate::dashboard::{ServerRequest, theme::graph_colors};
-use alvr_events::{GraphStatistics, StatisticsSummary};
+use alvr_events::{GraphStatistics, HardwareTelemetry, StatisticsSummary, ThermalLevel};
 use alvr_gui_common::theme;
 use eframe::{
     egui::{
@@ -19,9 +19,26 @@ fn draw_lines(painter: &Painter, points: Vec<Pos2>, color: Color32) {
     painter.add(Shape::line(points, Stroke::new(1.0, color)));
 }
 
+// Frames used for the live averages (about one second at 72 Hz)
+const LIVE_AVERAGE_FRAMES: usize = 72;
+
+fn format_optional(value: Option<f32>, unit: &str, decimals: usize) -> String {
+    value.map_or_else(|| "n/a".into(), |v| format!("{v:.decimals$}{unit}"))
+}
+
+fn thermal_level_color(level: ThermalLevel) -> Color32 {
+    match level {
+        ThermalLevel::Normal => Color32::from_rgb(80, 200, 120),
+        ThermalLevel::Warm => Color32::from_rgb(230, 200, 60),
+        ThermalLevel::Hot => Color32::from_rgb(240, 140, 40),
+        ThermalLevel::Critical => Color32::from_rgb(235, 70, 60),
+    }
+}
+
 pub struct StatisticsTab {
     history: VecDeque<GraphStatistics>,
     last_statistics_summary: Option<StatisticsSummary>,
+    last_hardware_telemetry: Option<HardwareTelemetry>,
 }
 
 impl StatisticsTab {
@@ -31,7 +48,12 @@ impl StatisticsTab {
                 .into_iter()
                 .collect(),
             last_statistics_summary: None,
+            last_hardware_telemetry: None,
         }
+    }
+
+    pub fn update_hardware_telemetry(&mut self, telemetry: HardwareTelemetry) {
+        self.last_hardware_telemetry = Some(telemetry);
     }
 
     pub fn update_statistics(&mut self, statistics: StatisticsSummary) {
@@ -47,6 +69,7 @@ impl StatisticsTab {
         if let Some(stats) = &self.last_statistics_summary {
             ScrollArea::new([false, true]).show(ui, |ui| {
                 let available_width = ui.available_width();
+                self.draw_live_monitor(ui);
                 self.draw_latency_graph(ui, available_width);
                 self.draw_fps_graph(ui, available_width);
                 self.draw_bitrate_graph(ui, available_width);
@@ -57,6 +80,10 @@ impl StatisticsTab {
                 "No statistics available. 
             Start SteamVR and connect to a device to gather statistics.",
             );
+
+            if self.last_hardware_telemetry.is_some() {
+                ScrollArea::new([false, true]).show(ui, |ui| self.draw_live_monitor(ui));
+            }
         }
 
         None
@@ -430,6 +457,178 @@ impl StatisticsTab {
                 ui.small("Note: throughput is the peak bitrate, packet_size/network_latency.");
             },
         )
+    }
+
+    /// ALVR Lite: compact real time panel with stream timings, stream health and hardware
+    /// telemetry.
+    fn draw_live_monitor(&self, ui: &mut Ui) {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Live monitor").size(20.0));
+
+        let recent = self
+            .history
+            .iter()
+            .rev()
+            .take(LIVE_AVERAGE_FRAMES)
+            .filter(|s| s.server_fps > 0.0)
+            .collect::<Vec<_>>();
+        let average = |f: &dyn Fn(&GraphStatistics) -> f32| {
+            (!recent.is_empty())
+                .then(|| recent.iter().map(|s| f(s)).sum::<f32>() / recent.len() as f32)
+        };
+        let server_fps_one_percent_low = {
+            let mut data = statistics::Data::new(
+                self.history
+                    .iter()
+                    .filter(|s| s.server_fps > 0.0)
+                    .map(|s| s.server_fps as f64)
+                    .collect::<Vec<_>>(),
+            );
+            (data.len() > 10).then(|| data.quantile(0.01) as f32)
+        };
+
+        let telemetry = self.last_hardware_telemetry.as_ref();
+
+        Grid::new("live_monitor")
+            .num_columns(4)
+            .striped(true)
+            .spacing([24.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Streamer FPS (avg / 1% low)");
+                ui.label(format!(
+                    "{} / {}",
+                    format_optional(average(&|s| s.server_fps), "", 1),
+                    format_optional(server_fps_one_percent_low, "", 1)
+                ));
+                ui.label("Headset FPS");
+                ui.label(format_optional(average(&|s| s.client_fps), "", 1));
+                ui.end_row();
+
+                ui.label("Game render (incl. wait)");
+                ui.label(format_optional(
+                    average(&|s| s.game_time_s * 1000.0),
+                    " ms",
+                    2,
+                ));
+                ui.label("Total latency");
+                ui.label(format_optional(
+                    average(&|s| s.total_pipeline_latency_s * 1000.0),
+                    " ms",
+                    1,
+                ));
+                ui.end_row();
+
+                ui.label("Encode");
+                ui.label(format_optional(
+                    average(&|s| s.encoder_s * 1000.0),
+                    " ms",
+                    2,
+                ));
+                ui.label("Network");
+                ui.label(format_optional(
+                    average(&|s| s.network_s * 1000.0),
+                    " ms",
+                    2,
+                ));
+                ui.end_row();
+
+                ui.label("Decode");
+                ui.label(format_optional(
+                    average(&|s| s.decoder_s * 1000.0),
+                    " ms",
+                    2,
+                ));
+                ui.label("Bitrate");
+                ui.label(format_optional(
+                    average(&|s| s.bitrate_directives.requested_bitrate_bps / 1e6),
+                    " Mbps",
+                    1,
+                ));
+                ui.end_row();
+
+                if let Some(t) = telemetry {
+                    ui.label("Frame loss");
+                    ui.label(format!(
+                        "{:.1}% ({:.1} IDR req/s, {:.1} server drops/s)",
+                        t.frame_loss_percent,
+                        t.idr_requests_per_sec,
+                        t.server_dropped_frames_per_sec
+                    ));
+                    ui.label("Governor");
+                    ui.label(
+                        RichText::new(format!(
+                            "{:?} (bitrate x{:.2})",
+                            t.thermal_level, t.bitrate_multiplier
+                        ))
+                        .color(thermal_level_color(t.thermal_level)),
+                    );
+                    ui.end_row();
+
+                    ui.label("GPU temperature");
+                    ui.label(format!(
+                        "{} (slowdown at {})",
+                        format_optional(t.gpu_temperature_c, " °C", 0),
+                        format_optional(t.gpu_slowdown_temperature_c, " °C", 0)
+                    ));
+                    ui.label("GPU usage / clock");
+                    ui.label(format!(
+                        "{} / {}",
+                        format_optional(t.gpu_utilization_percent, "%", 0),
+                        format_optional(t.gpu_clock_mhz, " MHz", 0)
+                    ));
+                    ui.end_row();
+
+                    ui.label("VRAM");
+                    ui.label(format!(
+                        "{} / {}",
+                        format_optional(t.gpu_memory_used_mb, " MB", 0),
+                        format_optional(t.gpu_memory_total_mb, " MB", 0)
+                    ));
+                    ui.label("GPU power");
+                    ui.label(format!(
+                        "{} (limit {})",
+                        format_optional(t.gpu_power_w, " W", 1),
+                        format_optional(t.gpu_power_limit_w, " W", 0)
+                    ));
+                    ui.end_row();
+
+                    ui.label("GPU throttling");
+                    ui.label(match (t.gpu_thermal_throttling, t.gpu_power_throttling) {
+                        (None, None) => "n/a".to_string(),
+                        (thermal, power) => format!(
+                            "thermal: {}, power: {}",
+                            thermal.map_or("n/a", |v| if v { "YES" } else { "no" }),
+                            power.map_or("n/a", |v| if v { "YES" } else { "no" })
+                        ),
+                    });
+                    ui.label("CPU temperature");
+                    ui.label(format_optional(t.cpu_temperature_c, " °C", 0));
+                    ui.end_row();
+
+                    ui.label("CPU usage / clock");
+                    ui.label(format!(
+                        "{} / {}",
+                        format_optional(t.cpu_usage_percent, "%", 0),
+                        format_optional(t.cpu_frequency_mhz, " MHz", 0)
+                    ));
+                    ui.label("RAM (system / streamer)");
+                    ui.label(format!(
+                        "{} of {} / {}",
+                        format_optional(t.ram_used_mb, " MB", 0),
+                        format_optional(t.ram_total_mb, " MB", 0),
+                        format_optional(t.server_process_ram_mb, " MB", 0)
+                    ));
+                    ui.end_row();
+                }
+            });
+
+        if let Some(name) = telemetry.and_then(|t| t.gpu_name.as_ref()) {
+            ui.label(RichText::new(format!("GPU: {name}")).weak());
+        }
+
+        if let Some(recommendation) = telemetry.and_then(|t| t.recommendation.as_ref()) {
+            ui.label(RichText::new(recommendation).color(Color32::from_rgb(240, 140, 40)));
+        }
     }
 
     fn draw_statistics_overview(&self, ui: &mut Ui, statistics: &StatisticsSummary) {

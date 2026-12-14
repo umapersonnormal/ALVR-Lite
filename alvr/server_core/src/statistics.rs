@@ -34,6 +34,23 @@ impl Default for HistoryFrame {
     }
 }
 
+/// ALVR Lite: stream health over an interval
+pub struct StreamHealth {
+    pub frames_encoded_per_sec: f32,
+    pub frames_acknowledged_per_sec: f32,
+    pub frame_loss_percent: f32,
+    pub idr_requests_per_sec: f32,
+    pub server_dropped_frames_per_sec: f32,
+}
+
+#[derive(Default)]
+struct StreamHealthCounters {
+    frames_encoded: u32,
+    frames_acknowledged: u32,
+    idr_requests: u32,
+    server_dropped_frames: u32,
+}
+
 #[derive(Default, Clone)]
 struct BatteryData {
     gauge_value: f32,
@@ -56,6 +73,8 @@ pub struct StatisticsManager {
     last_vsync_time: Instant,
     frame_interval: Duration,
     last_throughput_directives: BitrateDirectives,
+    stream_health_counters: StreamHealthCounters,
+    last_stream_health_instant: Instant,
 }
 
 impl StatisticsManager {
@@ -86,6 +105,8 @@ impl StatisticsManager {
             last_vsync_time: Instant::now(),
             frame_interval: nominal_server_frame_interval,
             last_throughput_directives: BitrateDirectives::default(),
+            stream_health_counters: StreamHealthCounters::default(),
+            last_stream_health_instant: Instant::now(),
         }
     }
 
@@ -141,6 +162,7 @@ impl StatisticsManager {
     ) -> Duration {
         self.video_packets_total += 1;
         self.video_packets_partial_sum += 1;
+        self.stream_health_counters.frames_encoded += 1;
         self.video_bytes_total += bytes_count;
         self.video_bytes_partial_sum += bytes_count;
 
@@ -168,6 +190,44 @@ impl StatisticsManager {
         };
     }
 
+    pub fn report_idr_request(&mut self) {
+        self.stream_health_counters.idr_requests += 1;
+    }
+
+    pub fn report_server_frame_dropped(&mut self) {
+        self.stream_health_counters.server_dropped_frames += 1;
+    }
+
+    /// ALVR Lite: return the stream health since the last call and reset the counters.
+    /// Frame loss counts frames that were encoded but whose statistics never came back from the
+    /// client: lost on the network, dropped by the client decoder or discarded while waiting for an
+    /// IDR. The window is slightly delayed by the pipeline latency, which averages out.
+    pub fn take_stream_health(&mut self, min_interval: Duration) -> StreamHealth {
+        let now = Instant::now();
+        let elapsed_s = now
+            .saturating_duration_since(self.last_stream_health_instant)
+            .max(min_interval / 10)
+            .as_secs_f32();
+        self.last_stream_health_instant = now;
+
+        let counters = std::mem::take(&mut self.stream_health_counters);
+
+        let frame_loss_percent = if counters.frames_encoded > 0 {
+            (1.0 - counters.frames_acknowledged as f32 / counters.frames_encoded as f32).max(0.0)
+                * 100.0
+        } else {
+            0.0
+        };
+
+        StreamHealth {
+            frames_encoded_per_sec: counters.frames_encoded as f32 / elapsed_s,
+            frames_acknowledged_per_sec: counters.frames_acknowledged as f32 / elapsed_s,
+            frame_loss_percent,
+            idr_requests_per_sec: counters.idr_requests as f32 / elapsed_s,
+            server_dropped_frames_per_sec: counters.server_dropped_frames as f32 / elapsed_s,
+        }
+    }
+
     pub fn report_throughput_stats(&mut self, stats: BitrateDirectives) {
         self.last_throughput_directives = stats;
     }
@@ -184,6 +244,7 @@ impl StatisticsManager {
             .find(|frame| frame.target_timestamp == client_stats.target_timestamp)
         {
             frame.total_pipeline_latency = client_stats.total_pipeline_latency;
+            self.stream_health_counters.frames_acknowledged += 1;
 
             let game_time_latency = frame
                 .frame_present

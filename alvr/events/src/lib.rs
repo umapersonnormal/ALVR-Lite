@@ -29,6 +29,9 @@ pub struct BitrateDirectives {
     pub encoder_latency_limiter_bps: Option<f32>,
     pub manual_max_throughput_bps: Option<f32>,
     pub manual_min_throughput_bps: Option<f32>,
+    // ALVR Lite: multiplier applied by the thermal/adaptive governor (None = 1.0)
+    #[serde(default)]
+    pub thermal_limiter_multiplier: Option<f32>,
     pub requested_bitrate_bps: f32,
 }
 
@@ -48,6 +51,53 @@ pub struct GraphStatistics {
     pub bitrate_directives: BitrateDirectives,
     pub throughput_bps: f32,
     pub bitrate_bps: f32,
+}
+
+/// ALVR Lite: thermal/adaptive governor level
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThermalLevel {
+    #[default]
+    Normal,
+    Warm,
+    Hot,
+    Critical,
+}
+
+/// ALVR Lite: hardware telemetry and stream health, sent once per second by the server.
+/// Every hardware field is optional: it is None when the platform or driver does not expose it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct HardwareTelemetry {
+    pub gpu_name: Option<String>,
+    pub gpu_temperature_c: Option<f32>,
+    pub gpu_slowdown_temperature_c: Option<f32>,
+    pub gpu_utilization_percent: Option<f32>,
+    pub gpu_memory_used_mb: Option<f32>,
+    pub gpu_memory_total_mb: Option<f32>,
+    pub gpu_power_w: Option<f32>,
+    pub gpu_power_limit_w: Option<f32>,
+    pub gpu_clock_mhz: Option<f32>,
+    pub gpu_memory_clock_mhz: Option<f32>,
+    pub gpu_thermal_throttling: Option<bool>,
+    pub gpu_power_throttling: Option<bool>,
+
+    pub cpu_temperature_c: Option<f32>,
+    pub cpu_usage_percent: Option<f32>,
+    pub cpu_frequency_mhz: Option<f32>,
+    pub ram_used_mb: Option<f32>,
+    pub ram_total_mb: Option<f32>,
+    pub server_process_ram_mb: Option<f32>,
+
+    // Stream health over the last second
+    pub frames_encoded_per_sec: f32,
+    pub frames_acknowledged_per_sec: f32,
+    pub frame_loss_percent: f32,
+    pub idr_requests_per_sec: f32,
+    pub server_dropped_frames_per_sec: f32,
+
+    // Adaptive governor state
+    pub thermal_level: ThermalLevel,
+    pub bitrate_multiplier: f32,
+    pub recommendation: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -84,6 +134,7 @@ pub enum EventType {
     Session(Box<SessionConfig>),
     StatisticsSummary(StatisticsSummary),
     GraphStatistics(GraphStatistics),
+    HardwareTelemetry(Box<HardwareTelemetry>),
     Tracking(Box<TrackingEvent>),
     Buttons(Vec<ButtonEvent>),
     Haptics(HapticsEvent),
@@ -112,6 +163,7 @@ impl Event {
             EventType::Session(_) => "SESSION".to_string(),
             EventType::StatisticsSummary(_) => "STATS".to_string(),
             EventType::GraphStatistics(_) => "GRAPH".to_string(),
+            EventType::HardwareTelemetry(_) => "HW".to_string(),
             EventType::Tracking(_) => "TRACKING".to_string(),
             EventType::Buttons(_) => "BUTTONS".to_string(),
             EventType::Haptics(_) => "HAPTICS".to_string(),
@@ -127,7 +179,9 @@ impl Event {
             EventType::Log(log_entry) => log_entry.content.clone(),
             EventType::DebugGroup { message, .. } => message.clone(),
             EventType::Session(_) => "Updated".into(),
-            EventType::StatisticsSummary(_) | EventType::GraphStatistics(_) => "".into(),
+            EventType::StatisticsSummary(_)
+            | EventType::GraphStatistics(_)
+            | EventType::HardwareTelemetry(_) => "".into(),
             EventType::Tracking(tracking) => serde_json::to_string(tracking).unwrap(),
             EventType::Buttons(buttons) => serde_json::to_string(buttons).unwrap(),
             EventType::Haptics(haptics) => serde_json::to_string(haptics).unwrap(),

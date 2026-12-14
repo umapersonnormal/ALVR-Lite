@@ -407,6 +407,7 @@ dependencies = [
  "chrono",
  "fern",
  "flume",
+ "libloading 0.8.9",
  "mdns-sd",
  "profiling",
  "rfd",

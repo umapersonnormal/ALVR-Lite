@@ -31,6 +31,8 @@ pub struct BitrateManager {
     dynamic_decoder_max_bytes_per_frame: f32,
     previous_config: Option<BitrateConfig>,
     update_needed: bool,
+    // ALVR Lite: set by the adaptive thermal governor, applied on top of every bitrate mode
+    governor_bitrate_multiplier: f32,
 }
 
 impl BitrateManager {
@@ -57,6 +59,20 @@ impl BitrateManager {
             dynamic_decoder_max_bytes_per_frame: f32::MAX,
             previous_config: None,
             update_needed: true,
+            governor_bitrate_multiplier: 1.0,
+        }
+    }
+
+    pub fn set_governor_bitrate_multiplier(&mut self, multiplier: f32) {
+        let multiplier = if multiplier.is_finite() {
+            multiplier.clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
+
+        if (multiplier - self.governor_bitrate_multiplier).abs() > f32::EPSILON {
+            self.governor_bitrate_multiplier = multiplier;
+            self.update_needed = true;
         }
     }
 
@@ -241,6 +257,16 @@ impl BitrateManager {
             }
         };
 
+        // ALVR Lite: thermal governor. Applied after the manual minimum on purpose: when the laptop
+        // overheats, reducing the load has priority over the configured minimum bitrate.
+        let bitrate_bps = if self.governor_bitrate_multiplier < 1.0 {
+            bitrate_directives.thermal_limiter_multiplier = Some(self.governor_bitrate_multiplier);
+
+            bitrate_bps * self.governor_bitrate_multiplier
+        } else {
+            bitrate_bps
+        };
+
         bitrate_directives.requested_bitrate_bps = bitrate_bps;
 
         Some((
@@ -250,5 +276,44 @@ impl BitrateManager {
             },
             bitrate_directives,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn constant_config(mbps: u64) -> BitrateConfig {
+        BitrateConfig {
+            mode: BitrateMode::ConstantMbps(mbps),
+            adapt_to_framerate: Switch::Disabled,
+            history_size: 16,
+            image_corruption_fix: false,
+        }
+    }
+
+    #[test]
+    fn governor_multiplier_scales_bitrate_and_forces_update() {
+        let config = constant_config(30);
+        let mut manager = BitrateManager::new(16, 72.0);
+
+        let (params, _) = manager.get_encoder_params(&config).unwrap();
+        assert_eq!(params.bitrate_bps, 30e6);
+        // Constant mode: no update without changes
+        assert!(manager.get_encoder_params(&config).is_none());
+
+        manager.set_governor_bitrate_multiplier(0.5);
+        let (params, directives) = manager.get_encoder_params(&config).unwrap();
+        assert_eq!(params.bitrate_bps, 15e6);
+        assert_eq!(directives.thermal_limiter_multiplier, Some(0.5));
+
+        // Same multiplier again: no spurious encoder reconfiguration
+        manager.set_governor_bitrate_multiplier(0.5);
+        assert!(manager.get_encoder_params(&config).is_none());
+
+        manager.set_governor_bitrate_multiplier(f32::NAN);
+        let (params, directives) = manager.get_encoder_params(&config).unwrap();
+        assert_eq!(params.bitrate_bps, 30e6);
+        assert_eq!(directives.thermal_limiter_multiplier, None);
     }
 }

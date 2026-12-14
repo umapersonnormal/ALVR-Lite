@@ -1285,6 +1285,10 @@ fn connection_pipeline(
                         }
                     }
                     ClientControlPacket::RequestIdr => {
+                        if let Some(stats) = &mut *ctx.statistics_manager.write() {
+                            stats.report_idr_request();
+                        }
+
                         if let Some(config) = ctx.decoder_config.lock().clone() {
                             control_sender
                                 .lock()

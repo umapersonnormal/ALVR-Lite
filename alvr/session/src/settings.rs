@@ -680,6 +680,62 @@ pub struct UpscalingConfig {
     pub upscale_factor: f32,
 }
 
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+pub struct TemperatureThresholds {
+    #[schema(flag = "real-time")]
+    #[schema(gui(slider(min = 50, max = 105)), suffix = "°C")]
+    pub warm_c: u32,
+    #[schema(flag = "real-time")]
+    #[schema(gui(slider(min = 50, max = 105)), suffix = "°C")]
+    pub hot_c: u32,
+    #[schema(flag = "real-time")]
+    #[schema(gui(slider(min = 50, max = 105)), suffix = "°C")]
+    pub critical_c: u32,
+}
+
+#[derive(SettingsSchema, Serialize, Deserialize, Clone, PartialEq)]
+#[schema(collapsible)]
+pub struct AdaptiveGovernorConfig {
+    #[schema(strings(
+        display_name = "GPU temperature thresholds",
+        help = "Read through NVML (NVIDIA). When the GPU reaches these temperatures the stream load is reduced. The hardware's own thermal protection is never touched."
+    ))]
+    #[schema(flag = "real-time")]
+    pub gpu_temperature: TemperatureThresholds,
+
+    #[schema(strings(
+        display_name = "CPU temperature thresholds",
+        help = "Read from the OS sensors when available (Linux hwmon; on Windows only if the ACPI thermal zone is exposed)."
+    ))]
+    #[schema(flag = "real-time")]
+    pub cpu_temperature: TemperatureThresholds,
+
+    #[schema(strings(
+        help = "A level is left only when the temperature is this much below its threshold"
+    ))]
+    #[schema(flag = "real-time")]
+    #[schema(gui(slider(min = 1, max = 15)), suffix = "°C")]
+    pub hysteresis_c: u32,
+
+    #[schema(strings(
+        help = "Minimum time spent in a level before stepping down to a lighter one. Prevents quality oscillations."
+    ))]
+    #[schema(flag = "real-time")]
+    #[schema(gui(slider(min = 1, max = 120)), suffix = "s")]
+    pub min_level_duration_s: u64,
+
+    #[schema(strings(help = "Bitrate multiplier applied in the Warm, Hot and Critical levels"))]
+    #[schema(flag = "real-time")]
+    #[schema(gui(slider(min = 0.2, max = 1.0, step = 0.05)))]
+    pub bitrate_multipliers: [f32; 3],
+
+    #[schema(strings(
+        help = "Treat GPU clock throttling reported by the driver (thermal or power slowdown) as at least the Warm level"
+    ))]
+    #[schema(flag = "real-time")]
+    pub react_to_gpu_throttling: bool,
+}
+
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
 pub struct VideoConfig {
     #[schema(flag = "real-time")]
@@ -770,6 +826,14 @@ For eye-tracked foveation, enable Headset > Face tracking > Sink > Eye-tracked f
 
     #[schema(strings(help = "Snapdragon Game Super Resolution client-side upscaling"))]
     pub upscaling: Switch<UpscalingConfig>,
+
+    #[schema(strings(
+        display_name = "Adaptive thermal governor (ALVR Lite)",
+        help = r"Monitors GPU/CPU temperature, GPU throttling and frame pacing once per second, and lowers the stream bitrate in steps when the laptop overheats. Also shows hardware telemetry in the Statistics tab.
+Resolution and refresh rate cannot be changed without restarting SteamVR: the governor recommends a lighter profile instead."
+    ))]
+    #[schema(flag = "real-time")]
+    pub adaptive_governor: Switch<AdaptiveGovernorConfig>,
 }
 
 #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
@@ -1730,6 +1794,29 @@ pub fn session_settings_default() -> SettingsDefault {
                 },
             },
             adapter_index: 0,
+            adaptive_governor: SwitchDefault {
+                enabled: true,
+                content: AdaptiveGovernorConfigDefault {
+                    gui_collapsed: true,
+                    gpu_temperature: TemperatureThresholdsDefault {
+                        warm_c: 80,
+                        hot_c: 86,
+                        critical_c: 92,
+                    },
+                    cpu_temperature: TemperatureThresholdsDefault {
+                        warm_c: 85,
+                        hot_c: 92,
+                        critical_c: 97,
+                    },
+                    hysteresis_c: 4,
+                    min_level_duration_s: 15,
+                    bitrate_multipliers: ArrayDefault {
+                        gui_collapsed: true,
+                        content: [0.85, 0.7, 0.5],
+                    },
+                    react_to_gpu_throttling: true,
+                },
+            },
             transcoding_view_resolution: view_resolution.clone(),
             emulated_headset_view_resolution: view_resolution,
             preferred_fps: 72.,
