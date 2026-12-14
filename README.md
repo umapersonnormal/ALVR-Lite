@@ -1,3 +1,8 @@
+> **ALVR Lite**: this is a personal fork of ALVR optimized for low-end PCVR (e.g. GeForce MX350 +
+> Quest 3). See [ALVR-LITE.md](ALVR-LITE.md) (Portuguese) for what changed, measured results, build
+> and install instructions. Not affiliated with alvr-org; please report issues of this fork here,
+> not upstream.
+
 <p align="center"> <img width="500" src="resources/ALVR-Grey.svg"/> </p>
 
 # ALVR - Air Light VR
