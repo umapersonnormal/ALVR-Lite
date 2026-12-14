@@ -44,7 +44,7 @@ pub enum HandType {
 }
 
 // todo: Move this struct to Settings and use it for every tracked device
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct MotionConfig {
     // Position offset applied after rotation offset
     pose_offset: Pose,
@@ -123,45 +123,41 @@ impl TrackingManager {
         timestamp: Duration,
         device_motions: &[(u64, DeviceMotion)],
     ) {
-        let mut device_motion_configs = HashMap::new();
-        device_motion_configs.insert(*inp::HEAD_ID, MotionConfig::default());
-        device_motion_configs.extend([
-            (*inp::BODY_CHEST_ID, MotionConfig::default()),
-            (*inp::BODY_HIPS_ID, MotionConfig::default()),
-            (*inp::BODY_LEFT_ELBOW_ID, MotionConfig::default()),
-            (*inp::BODY_RIGHT_ELBOW_ID, MotionConfig::default()),
-            (*inp::BODY_LEFT_KNEE_ID, MotionConfig::default()),
-            (*inp::BODY_LEFT_FOOT_ID, MotionConfig::default()),
-            (*inp::BODY_RIGHT_KNEE_ID, MotionConfig::default()),
-            (*inp::BODY_RIGHT_FOOT_ID, MotionConfig::default()),
-        ]);
-
-        if let Switch::Enabled(controllers) = &headset_config.controllers {
-            device_motion_configs.insert(
-                *inp::HAND_LEFT_ID,
-                MotionConfig {
+        // ALVR Lite: resolved per device without building a HashMap for every tracking packet
+        let controller_config =
+            headset_config
+                .controllers
+                .as_option()
+                .map(|controllers| MotionConfig {
                     pose_offset: Pose::IDENTITY,
                     linear_velocity_cutoff: controllers.linear_velocity_cutoff,
                     angular_velocity_cutoff: controllers.angular_velocity_cutoff * DEG_TO_RAD,
-                },
-            );
-
-            device_motion_configs.insert(
-                *inp::HAND_RIGHT_ID,
-                MotionConfig {
-                    pose_offset: Pose::IDENTITY,
-                    linear_velocity_cutoff: controllers.linear_velocity_cutoff,
-                    angular_velocity_cutoff: controllers.angular_velocity_cutoff * DEG_TO_RAD,
-                },
-            );
-        }
+                });
+        let motion_config_for = |device_id: u64| -> Option<MotionConfig> {
+            if device_id == *inp::HAND_LEFT_ID || device_id == *inp::HAND_RIGHT_ID {
+                controller_config
+            } else if device_id == *inp::HEAD_ID
+                || device_id == *inp::BODY_CHEST_ID
+                || device_id == *inp::BODY_HIPS_ID
+                || device_id == *inp::BODY_LEFT_ELBOW_ID
+                || device_id == *inp::BODY_RIGHT_ELBOW_ID
+                || device_id == *inp::BODY_LEFT_KNEE_ID
+                || device_id == *inp::BODY_LEFT_FOOT_ID
+                || device_id == *inp::BODY_RIGHT_KNEE_ID
+                || device_id == *inp::BODY_RIGHT_FOOT_ID
+            {
+                Some(MotionConfig::default())
+            } else {
+                None
+            }
+        };
 
         for &(device_id, mut motion) in device_motions {
             if device_id == *inp::HEAD_ID {
                 self.last_head_pose = motion.pose;
             }
 
-            if let Some(config) = device_motion_configs.get(&device_id) {
+            if let Some(config) = motion_config_for(device_id) {
                 motion = self.recenter_motion(motion);
 
                 motion.pose = motion.pose * config.pose_offset;

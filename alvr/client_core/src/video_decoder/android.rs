@@ -310,7 +310,10 @@ fn decoder_lifecycle(
 
     let mut error_counter = 0;
     while running.value() {
-        match decoder.dequeue_output_buffer(Duration::from_millis(1)) {
+        // ALVR Lite: the call returns as soon as a decoded buffer is available, the timeout only
+        // bounds how often the loop wakes up when idle (and the shutdown delay). 1 ms meant ~1000
+        // wake ups per second on the headset CPU even with no frames in flight.
+        match decoder.dequeue_output_buffer(Duration::from_millis(8)) {
             Ok(DequeuedOutputBufferInfoResult::Buffer(buffer)) => {
                 // The buffer timestamp is actually nanoseconds
                 let presentation_time_ns = buffer.info().presentation_time_us();
