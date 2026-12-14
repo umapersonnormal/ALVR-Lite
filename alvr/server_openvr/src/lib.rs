@@ -286,7 +286,10 @@ fn spawn_event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
                     SetLocalViewParams(ffi_params.as_ptr());
                 },
                 ServerCoreEvent::Tracking { poll_timestamp } => {
-                    let headset_config = &alvr_server_core::settings().headset;
+                    // ALVR Lite: shared snapshot instead of a deep clone of all settings per
+                    // tracking sample
+                    let settings = alvr_server_core::settings_arc();
+                    let headset_config = &settings.headset;
 
                     let controllers_config = headset_config.controllers.clone().into_option();
                     let track_body = headset_config.body_tracking.enabled();
@@ -712,10 +715,8 @@ extern "C" fn wait_for_vsync() {
         .and_then(|ctx| ctx.duration_until_next_vsync());
 
     if let Some(duration) = sleep_duration {
-        if alvr_server_core::settings()
-            .video
-            .enforce_server_frame_pacing
-        {
+        // ALVR Lite: no settings deep clone in the compositor present path
+        if alvr_server_core::with_settings(|s| s.video.enforce_server_frame_pacing) {
             thread::sleep(duration);
         } else {
             thread::yield_now();

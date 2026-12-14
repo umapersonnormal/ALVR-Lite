@@ -166,6 +166,20 @@ pub fn settings() -> Settings {
     SESSION_MANAGER.read().settings().clone()
 }
 
+/// ALVR Lite: cheap shared snapshot of the settings (atomic increment, no deep clone). Prefer this
+/// over `settings()` in per-frame and per-tracking-sample paths.
+pub fn settings_arc() -> Arc<Settings> {
+    SESSION_MANAGER.read().settings_arc()
+}
+
+/// ALVR Lite: read the settings without cloning them. `settings()` deep-clones the whole settings
+/// tree (hundreds of heap allocations: strings, vectors, button mappings...), which is too expensive
+/// for per-frame or per-tracking-sample paths. Do not block or call back into the session manager
+/// inside `f`.
+pub fn with_settings<R>(f: impl FnOnce(&Settings) -> R) -> R {
+    f(SESSION_MANAGER.read().settings())
+}
+
 pub fn steamvr_hmd_init_config() -> SteamvrHmdInitConfig {
     SESSION_MANAGER
         .read()
@@ -594,6 +608,10 @@ impl Drop for ServerCoreContext {
             session.restart_settings_hash = new_hash;
         }
 
+        // ALVR Lite: session writes are asynchronous; make sure the restart settings reach the disk
+        // before the driver is unloaded.
+        alvr_server_io::flush_session_writes();
+
         // todo: check if this is still needed
         while SESSION_MANAGER
             .read()
@@ -603,6 +621,8 @@ impl Drop for ServerCoreContext {
         {
             thread::sleep(Duration::from_millis(100));
         }
+
+        alvr_server_io::flush_session_writes();
 
         self.webserver_runtime.take();
     }

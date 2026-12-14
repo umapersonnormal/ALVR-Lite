@@ -1,10 +1,12 @@
 mod firewall;
 mod openvr_drivers;
 mod openvrpaths;
+mod session_writer;
 
 pub use firewall::*;
 pub use openvr_drivers::*;
 pub use openvrpaths::*;
+pub use session_writer::flush as flush_session_writes;
 
 use alvr_common::{
     ConnectionState,
@@ -21,10 +23,11 @@ use std::{
     fs,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 fn save_session(session: &SessionConfig, path: &Path) -> Result<()> {
-    fs::write(path, json::to_string_pretty(session)?)?;
+    session_writer::write_session_now(session, path)?;
 
     Ok(())
 }
@@ -33,7 +36,7 @@ fn save_session(session: &SessionConfig, path: &Path) -> Result<()> {
 pub struct SessionLock<'a> {
     session_desc: &'a mut SessionConfig,
     session_path: Option<&'a Path>,
-    settings: &'a mut Settings,
+    settings: &'a mut Arc<Settings>,
 }
 
 impl Deref for SessionLock<'_> {
@@ -51,12 +54,15 @@ impl DerefMut for SessionLock<'_> {
 
 impl Drop for SessionLock<'_> {
     fn drop(&mut self) {
+        // ALVR Lite: the disk write happens in background, so the caller (which usually holds the
+        // global session lock) is never blocked on disk I/O.
+        let session_snapshot = self.session_desc.clone();
         if let Some(session_path) = self.session_path {
-            save_session(self.session_desc, session_path).ok();
+            session_writer::save_session_async(session_snapshot.clone(), session_path);
         }
 
-        *self.settings = self.session_desc.to_settings();
-        alvr_events::send_event(EventType::Session(Box::new(self.session_desc.clone())));
+        *self.settings = Arc::new(self.session_desc.to_settings());
+        alvr_events::send_event(EventType::Session(Box::new(session_snapshot)));
     }
 }
 
@@ -67,7 +73,9 @@ impl Drop for SessionLock<'_> {
 // write need to happen on separate threads, a critical region should be implemented.
 pub struct ServerSessionManager {
     session_config: SessionConfig,
-    settings: Settings,
+    // ALVR Lite: shared immutable snapshot, so hot paths can grab the settings with an atomic
+    // increment instead of deep-cloning them.
+    settings: Arc<Settings>,
     session_path: Option<PathBuf>,
 }
 
@@ -83,7 +91,7 @@ impl ServerSessionManager {
 
         Self {
             session_config: session_config.clone(),
-            settings: session_config.to_settings(),
+            settings: Arc::new(session_config.to_settings()),
             session_path,
         }
     }
@@ -152,6 +160,11 @@ impl ServerSessionManager {
         &self.settings
     }
 
+    /// Cheap shared snapshot of the current settings (no deep clone).
+    pub fn settings_arc(&self) -> Arc<Settings> {
+        Arc::clone(&self.settings)
+    }
+
     // Note: "value" can be any session subtree, in json format.
     pub fn set_session_values(&mut self, descs: Vec<PathValuePair>) -> Result<()> {
         let mut session_json = serde_json::to_value(self.session_config.clone()).unwrap();
@@ -176,13 +189,14 @@ impl ServerSessionManager {
 
         // session_json has been updated
         self.session_config = serde_json::from_value(session_json)?;
-        self.settings = self.session_config.to_settings();
+        self.settings = Arc::new(self.session_config.to_settings());
 
+        let session_snapshot = self.session_config.clone();
         if let Some(session_path) = &self.session_path {
-            save_session(&self.session_config, session_path)?;
+            session_writer::save_session_async(session_snapshot.clone(), session_path);
         }
 
-        alvr_events::send_event(EventType::Session(Box::new(self.session_config.clone())));
+        alvr_events::send_event(EventType::Session(Box::new(session_snapshot)));
 
         Ok(())
     }
@@ -266,10 +280,11 @@ impl ServerSessionManager {
         if updated {
             self.session_config.client_connections = client_connections;
 
+            let session_snapshot = self.session_config.clone();
             if let Some(session_path) = &self.session_path {
-                save_session(&self.session_config, session_path).ok();
+                session_writer::save_session_async(session_snapshot.clone(), session_path);
             }
-            alvr_events::send_event(EventType::Session(Box::new(self.session_config.clone())));
+            alvr_events::send_event(EventType::Session(Box::new(session_snapshot)));
         }
     }
 
@@ -301,6 +316,13 @@ impl ServerSessionManager {
                 ClientConnectionsAction::UpdateCurrentIp(None),
             );
         }
+    }
+}
+
+impl Drop for ServerSessionManager {
+    fn drop(&mut self) {
+        // Make sure no queued session write is lost
+        session_writer::flush();
     }
 }
 

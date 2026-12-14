@@ -129,9 +129,22 @@ impl<H: Serialize> StreamSender<H> {
     }
 
     pub fn send_header_with_payload(&mut self, header: &H, raw_payload: &[u8]) -> Result<()> {
-        let mut buffer = self.get_buffer(header, raw_payload.len())?;
-        buffer.copy_from_slice(raw_payload);
-        self.send(buffer)
+        // ALVR Lite: unlike get_buffer(), do not zero-fill the payload region before overwriting
+        // it. For video this saves a memset of the whole encoded frame on every frame.
+        let mut buffer = self.used_buffers.pop().unwrap_or_default();
+
+        buffer.resize(self.payload_offset, 0);
+
+        let encoded_payload_size =
+            bincode::serde::encode_into_std_write(header, &mut buffer, config::standard())?;
+
+        buffer.extend_from_slice(raw_payload);
+
+        self.send(Buffer {
+            inner: buffer,
+            raw_payload_offset: self.payload_offset + encoded_payload_size,
+            _phantom: PhantomData,
+        })
     }
 
     pub fn send_header(&mut self, header: &H) -> Result<()> {

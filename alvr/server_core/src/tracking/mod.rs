@@ -374,15 +374,10 @@ pub fn tracking_loop(
             stats.report_tracking_received(timestamp);
         }
 
-        let controllers_config = {
-            let data_lock = SESSION_MANAGER.read();
-            data_lock
-                .settings()
-                .headset
-                .controllers
-                .clone()
-                .into_option()
-        };
+        // ALVR Lite: shared settings snapshot instead of cloning the controllers config (which
+        // contains vectors and strings) for every tracking packet
+        let settings_snapshot = SESSION_MANAGER.read().settings_arc();
+        let controllers_config = settings_snapshot.headset.controllers.as_option();
 
         let device_motion_keys;
         {
@@ -456,6 +451,14 @@ pub fn tracking_loop(
             }
         };
 
+        // ALVR Lite: notify the driver as soon as the poses are stored, before running the hand
+        // gesture recognizer, so the gesture work does not delay the poses sent to SteamVR.
+        ctx.events_sender
+            .send(ServerCoreEvent::Tracking {
+                poll_timestamp: tracking.poll_timestamp,
+            })
+            .ok();
+
         // Handle hand gestures
         if let (Some(gestures_config), Some(gestures_button_mapping_manager)) = (
             controllers_config
@@ -500,12 +503,6 @@ pub fn tracking_loop(
                     .ok();
             }
         }
-
-        ctx.events_sender
-            .send(ServerCoreEvent::Tracking {
-                poll_timestamp: tracking.poll_timestamp,
-            })
-            .ok();
 
         let publish_vmc = matches!(
             SESSION_MANAGER.read().settings().headset.vmc,
